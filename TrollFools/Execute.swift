@@ -14,6 +14,7 @@ enum Execute {
         binary: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
+        timeout: Double = 0,
         ddlog: DDLog = .sharedInstance
     ) throws -> AuxiliaryExecute.TerminationReason {
         let receipt = AuxiliaryExecute.spawn(
@@ -23,6 +24,7 @@ enum Execute {
                 "DISABLE_TWEAKS": "1",
             ], uniquingKeysWith: { $1 }),
             personaOptions: .init(uid: 0, gid: 0),
+            timeout: timeout,
             ddlog: ddlog
         )
         if !receipt.stdout.isEmpty {
@@ -38,6 +40,7 @@ enum Execute {
         binary: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
+        timeout: Double = 0,
         ddlog: DDLog = .sharedInstance
     ) throws -> AuxiliaryExecute.ExecuteReceipt {
         let receipt = AuxiliaryExecute.spawn(
@@ -47,6 +50,7 @@ enum Execute {
                 "DISABLE_TWEAKS": "1",
             ], uniquingKeysWith: { $1 }),
             personaOptions: .init(uid: 0, gid: 0),
+            timeout: timeout,
             ddlog: ddlog
         )
         if !receipt.stdout.isEmpty {

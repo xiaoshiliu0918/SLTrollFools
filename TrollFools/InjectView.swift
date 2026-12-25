@@ -350,9 +350,12 @@ final class TempInjectManager {
     }
 
     /// Jump to the target app via SpringBoard.
+    ///
+    /// 统一走 `InjectorV3.launchAppOnMain`：即使在后台线程调用，也会切到主线程再
+    /// `openApplicationWithBundleID:`（后台线程直接调会「返回 true 但不拉起」）。
     @discardableResult
     func launchApp(bid: String) -> Bool {
-        LSApplicationWorkspace.default().openApplication(withBundleID: bid)
+        InjectorV3.launchAppOnMain(bundleID: bid)
     }
 
     /// On app start: restore orphan sessions whose watchdog has died,

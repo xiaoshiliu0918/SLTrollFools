@@ -172,3 +172,18 @@ terminateApp（杀掉目标进程 → 进程内 dlopen 的 dylib 随之消失）
 - **没开 App 时「唤起并注入」无效** → 新增 `BackgroundRunner`（`beginBackgroundTask` / `endBackgroundTask`），`GameInjector.injectAndLaunch` 整段流程申请后台执行时间，避免 SL 被 `openApplication` 送到后台后立刻挂起、`opainject` 没跑完就被冻住。
 - 动态注入且目标本来没跑时，注入完成后不再重复 `openApplication`（ensureTargetAppIsRunning 已把目标拉到前台）；目标原先在后台才 `launchApp` 切前台。
 - 两种情形都靠 `trollfoolscli watch` 看门狗在目标退出后 `eject` 清理插件文件。
+
+
+---
+
+## 9. 追加修正（build 261）——修 build 260「目标 App 没开时卡在正在加载」
+
+build 260 的回归表现：目标 App 没开 → 点「注入并启动」→ 一直停在「正在加载 1 个插件…」、游戏也没被拉起。修正：
+
+1. **拉起改回主线程**：`ensureTargetAppIsRunning` 原来在后台线程直接调 `LSApplicationWorkspace.openApplication(withBundleID:)`；该接口需要从主线程调用（原版 `TempInjectManager.launchApp`、雪柳 `launchApp` 都是在主线程），后台线程调用会「返回 true 但不拉起」。新增 `InjectorV3.launchAppOnMain(bundleID:)`，`ensureTargetAppIsRunning` 与 `TempInjectManager.launchApp` 统一走它。
+2. **进程出现后多等 2 秒再注入**：进程刚出现时 dyld 还在映射镜像，马上 `opainject` 容易失败甚至把目标带崩；等进程稳定并确认它还活着再注入。
+3. **opainject 加 25 秒超时 + 最多试 2 次**：`Execute.rootSpawnWithOutputs` / `rootSpawn` 新增 `timeout:` 参数（默认 0 = 不限时，旧调用不变）；`runOpainject` 传 25 秒。超时或失败且目标仍活着时隔 2 秒重试一次。
+4. **进度写回按钮标题**：`InjectorV3.dynamicProgressHandler` 把每一步（正在预处理插件 / 正在准备 CydiaSubstrate / 正在复制插件到目标 App / 正在拉起目标 App / 等待 App 启动… Ns / App 已启动，等待就绪 / 正在注入（opainject）/ 正在打开…）写到 `statusText`，再卡住时一眼看出停在哪一步。
+5. **界面超时兜底**：`GameInjector` 每次任务装一个 100 秒兜底，到点强制复位按钮并弹「注入超时」，绝不会永远停在「正在加载…」。
+6. **成功后统一跳转前台**：`manager.launchApp(bid:)` 现在内部走主线程 sync；动态 / 静态、目标原先在不在跑，成功之后都调一次（对已运行的目标只是「带到前台」，不会重启进程）。
+7. 保留 build 259/260 的其余行为：动态注入不杀后台；`BackgroundRunner` 后台执行时间保活；`writeState` + `spawnWatchdog`（`trollfoolscli watch` → 退出自动 `eject`）。

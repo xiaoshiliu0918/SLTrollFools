@@ -102,6 +102,24 @@ extension InjectorV3 {
 
     // MARK: - Dynamic Injection (opainject)
 
+    /// 动态注入流程的进度回调。由 `GameInjector` 设置，把当前步骤写到界面上的按钮标题里，
+    /// 万一哪一步卡住，一眼就能看出停在哪。回调在后台线程上触发，实现方自己切主线程。
+    static var dynamicProgressHandler: ((String) -> Void)?
+
+    /// 把 `openApplicationWithBundleID:` 放到**主线程**执行并等它返回。
+    ///
+    /// 在后台线程直接调 `LSApplicationWorkspace` 的拉起接口，实测会出现「返回 true 但目标
+    /// 并没有被拉起」的情况（build 260 的回归）；原版 TrollFools 的「注入并启动」
+    /// （`TempInjectManager.launchApp` 在 main 上调用）和雪柳的 `launchApp` 都是在主线程调用的。
+    @discardableResult
+    static func launchAppOnMain(bundleID: String) -> Bool {
+        let open: () -> Bool = {
+            LSApplicationWorkspace.default().openApplication(withBundleID: bundleID)
+        }
+        if Thread.isMainThread { return open() }
+        return DispatchQueue.main.sync(execute: open)
+    }
+
     /// 与雪柳 `DynamicInjector.prepareDylib` 相同的判据：目标主程序是否已链接 CydiaSubstrate。
     fileprivate func targetLinksCydiaSubstrate() -> Bool {
         guard let dylibs = try? loadedDylibsOfMachO(executableURL) else {
@@ -120,6 +138,7 @@ extension InjectorV3 {
         }
 
         // 1. 预处理插件：substrate 依赖改写到 @executable_path/Frameworks/...，再 ldid 伪签 + ct_bypass
+        Self.dynamicProgressHandler?("正在预处理插件…")
         try assetURLs.forEach {
             try standardizeLoadCommandDylibToSubstrate($0)
             try applyCoreTrustBypass($0)
@@ -130,12 +149,14 @@ extension InjectorV3 {
         if targetLinksCydiaSubstrate() {
             DDLogInfo("Target already links CydiaSubstrate, skip installing substrate", ddlog: logger)
         } else {
+            Self.dynamicProgressHandler?("正在准备 CydiaSubstrate…")
             let substrateFwkURL = try prepareSubstrate()
             resourceURLs.append(substrateFwkURL)
         }
         resourceURLs += assetURLs
 
         // 3. 复制到目标 App 的 Frameworks/ 并 chown 33:33（dlopen 时按 @executable_path/Frameworks 解析）
+        Self.dynamicProgressHandler?("正在复制插件到目标 App…")
         try copyfiles(resourceURLs)
 
         // 4. 运行时注入
@@ -145,13 +166,39 @@ extension InjectorV3 {
             return
         }
 
-        let pids = try ensureTargetAppIsRunning()
-        guard let pid = pids.first else {
-            throw Error.generic(NSLocalizedString("Unable to locate the target process.", comment: ""))
-        }
+        // opainject 最多试两次：目标刚起来时偶发 task_for_pid / 远程线程失败，
+        // 只要目标还活着就隔 2 秒重试一次；目标已经退出就直接把错误抛出去。
+        var lastError: Swift.Error?
+        for attempt in 1 ... 2 {
+            let pids = try ensureTargetAppIsRunning()
+            guard let pid = pids.first else {
+                throw Error.generic(NSLocalizedString("Unable to locate the target process.", comment: ""))
+            }
+            Self.dynamicProgressHandler?(attempt == 1 ? "正在注入（opainject）…" : "正在注入（重试 \(attempt)/2）…")
 
-        for dylibURL in dylibURLs {
-            try runOpainject(pid: pid, dylibURL: dylibURL)
+            // 等待就绪期间目标可能已经退出/被回收，注入前再确认一次 pid 还活着
+            guard ProcessUtil.pidsOfApp(at: bundleURL).contains(pid) else {
+                lastError = Error.generic(NSLocalizedString("The target application exited before injection.", comment: ""))
+                continue
+            }
+
+            do {
+                for dylibURL in dylibURLs {
+                    try runOpainject(pid: pid, dylibURL: dylibURL)
+                }
+                lastError = nil
+                break
+            } catch {
+                lastError = error
+                DDLogWarn("opainject attempt \(attempt) failed: \(error.localizedDescription)", ddlog: logger)
+                if attempt < 2 {
+                    guard !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty else { break }
+                    Thread.sleep(forTimeInterval: 2.0)
+                }
+            }
+        }
+        if let lastError = lastError {
+            throw lastError
         }
     }
 
@@ -180,24 +227,49 @@ extension InjectorV3 {
         }
 
         DDLogInfo("Target app is not running, launching \(appID ?? "")", ddlog: logger)
-        let opened = LSApplicationWorkspace.default().openApplication(withBundleID: appID)
-        guard opened else {
+        Self.dynamicProgressHandler?("正在拉起目标 App…")
+        // 必须在主线程拉起：后台线程直接调 openApplicationWithBundleID 会「返回 true 但不拉起」
+        guard Self.launchAppOnMain(bundleID: appID) else {
             throw Error.generic(NSLocalizedString("Unable to launch the target application.", comment: ""))
         }
 
-        let timeout: TimeInterval = 30
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        // 等进程出现（最多 40 秒），期间每秒刷新一次进度文字
+        let waitSeconds: TimeInterval = 40
+        let waitDeadline = Date().addingTimeInterval(waitSeconds)
+        var lastReport = Date.distantPast
+        while true {
             Thread.sleep(forTimeInterval: 0.2)
             pids = ProcessUtil.pidsOfApp(at: bundleURL)
             if !pids.isEmpty {
-                // 进程刚起来时 dyld 的 all_image_info 可能还没就绪，稍等片刻再注入
-                Thread.sleep(forTimeInterval: 1.0)
-                return ProcessUtil.pidsOfApp(at: bundleURL)
+                break
+            }
+            if Date() >= waitDeadline {
+                break
+            }
+            if Date().timeIntervalSince(lastReport) >= 1.0 {
+                lastReport = Date()
+                let waited = Int(max(0, waitSeconds - waitDeadline.timeIntervalSinceNow))
+                Self.dynamicProgressHandler?("等待 App 启动… \(waited)s")
             }
         }
 
-        throw Error.generic(NSLocalizedString("The target application did not launch in time.", comment: ""))
+        guard !pids.isEmpty else {
+            throw Error.generic(NSLocalizedString("The target application did not launch in time.", comment: ""))
+        }
+
+        // 进程刚出现时主线程还在 dyld 里映射镜像：马上 opainject 容易失败、甚至把目标带崩
+        // （雪柳的 waitForAppLaunch 是进程一出现就注入）。这里多等 2 秒让进程稳定下来。
+        Self.dynamicProgressHandler?("App 已启动，等待就绪…")
+        let readyDeadline = Date().addingTimeInterval(2.0)
+        while Date() < readyDeadline {
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+
+        pids = ProcessUtil.pidsOfApp(at: bundleURL)
+        guard !pids.isEmpty else {
+            throw Error.generic(NSLocalizedString("The target application exited right after launch.", comment: ""))
+        }
+        return pids
     }
 
     /// root persona 运行 `opainject <pid> <dylib>`。
@@ -206,11 +278,15 @@ extension InjectorV3 {
     /// `posix_spawnattr_set_persona_np(..., 99, OVERRIDE)` + uid/gid 0 + `DISABLE_TWEAKS=1`；
     /// `opainject` 自身签名里已带 `task_for_pid-allow` / `com.apple.system-task-ports` /
     /// `com.apple.private.thread-set-state` 等 entitlements。
+    ///
+    /// 加 25 秒超时：opainject 对刚启动的进程偶发会卡在「等远程线程结束」，没有超时的话
+    /// 界面就会一直停在「正在加载」。
     fileprivate func runOpainject(pid: pid_t, dylibURL: URL) throws {
         let opainjectURL = try Self.opainjectBinaryURL()
         let receipt = try Execute.rootSpawnWithOutputs(
             binary: opainjectURL.path,
             arguments: [String(pid), dylibURL.path],
+            timeout: 25,
             ddlog: logger
         )
 
@@ -219,6 +295,10 @@ extension InjectorV3 {
             .joined(separator: "\n")
         if !output.isEmpty {
             DDLogVerbose("opainject output: \(output)", ddlog: logger)
+        }
+
+        if receipt.error == .timeout {
+            throw Error.generic(NSLocalizedString("opainject timed out (the target process did not become ready in time).", comment: ""))
         }
 
         guard case let .exit(code) = receipt.terminationReason, code == EXIT_SUCCESS else {

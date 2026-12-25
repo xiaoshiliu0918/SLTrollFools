@@ -898,6 +898,32 @@ final class GameInjector: ObservableObject {
     @Published var isWorking = false
     @Published var statusText: String = ""
 
+    /// 每次开始新任务 +1；超时兜底靠它判断回调是否还属于当前这次任务。
+    private var workToken = 0
+
+    /// 开始一次任务：领一个新编号，并装好界面超时兜底。
+    private func nextWorkToken() -> Int {
+        workToken &+= 1
+        armWorkWatchdog(token: workToken)
+        return workToken
+    }
+
+    /// 界面超时兜底：无论后台卡在哪一步，超过 100 秒都强制把按钮复位，
+    /// 绝不停在「正在加载…」上（build 260 目标没开时卡死的教训）。
+    private func armWorkWatchdog(token: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 100) { [weak self] in
+            guard let self = self, self.isWorking, self.workToken == token else { return }
+            Haptics.notify(.error)
+            self.isWorking = false
+            self.statusText = ""
+            ImportEngine.shared.log("⌛️ 注入流程超过 100 秒仍未结束，已强制复位（可重试）")
+            ImportEngine.shared.notice = TempAlertItem(
+                title: "注入超时",
+                message: "等待超过 100 秒仍未完成，已停止等待。请重试；如果还卡，请把卡住时按钮上显示的步骤告诉我们。"
+            )
+        }
+    }
+
     /// Resolve target app: fixed bid first, then display-name match.
     private func resolveApp(_ target: GameTarget) -> (bid: String, url: URL)? {
         if let bid = target.fixedBundleID,
@@ -927,6 +953,7 @@ final class GameInjector: ObservableObject {
         guard !isWorking else { return }
         isWorking = true
         statusText = "正在处理…"
+        _ = nextWorkToken()
         let engine = ImportEngine.shared
         engine.log("🚀 \(appName)：开始处理")
 
@@ -939,6 +966,12 @@ final class GameInjector: ObservableObject {
             let bgTask = BackgroundRunner.begin("Inject")
             defer { BackgroundRunner.end(bgTask) }
 
+            // 把动态注入的每一步写到按钮标题上：卡住时能直接看出停在哪一步
+            InjectorV3.dynamicProgressHandler = { [weak self] text in
+                DispatchQueue.main.async { self?.statusText = text }
+            }
+            defer { InjectorV3.dynamicProgressHandler = nil }
+
             let dynamic = InjectorV3.selectedInjectionMode == .dynamic
             let wasRunning = !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty
 
@@ -950,7 +983,7 @@ final class GameInjector: ObservableObject {
 
             // 1. 只有静态注入需要先结束运行中的目标（要改写磁盘上的 Mach-O，进程必须退出）。
             //    动态注入（opainject）相反：目标在跑就直接注入到当前进程、不杀后台；
-            //    没跑时由 InjectorV3 内部拉起并等待后再注入（对应雪柳的 findPID → opainject）。
+            //    没跑时由 InjectorV3 内部在主线程拉起（openApplication）并等进程就绪后再注入。
             if !dynamic {
                 killRunningApp(bid: bid)
                 Thread.sleep(forTimeInterval: 0.5)
@@ -977,20 +1010,17 @@ final class GameInjector: ObservableObject {
                 }
 
                 // 4. jump to the app
-                //    动态注入且目标本来没在跑：injector 内部已经把它拉起到前台，不再重复
-                //    openApplication（避免对正在启动中的 App 再发一次启动请求）。
-                //    其余情况（静态注入 / 目标原先在后台）才需要跳转。
-                if !dynamic || wasRunning {
-                    Thread.sleep(forTimeInterval: 0.8)
-                    var launched = manager.launchApp(bid: bid)
-                    engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开")
-                    if !launched {
-                        Thread.sleep(forTimeInterval: 1.0)
-                        launched = manager.launchApp(bid: bid)
-                        engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开")
-                    }
-                } else {
-                    engine.log("📲 目标已由动态注入唤起，无需再次跳转")
+                //    成功之后统一在主线程再发一次 openApplication：动态注入时目标可能就是我们
+                //    拉起来的、已经在前面，这只是一次「带到前台」，不会重启进程。
+                InjectorV3.dynamicProgressHandler = nil
+                DispatchQueue.main.async { self.statusText = "正在打开 \(appName)…" }
+                Thread.sleep(forTimeInterval: 0.5)
+                var launched = manager.launchApp(bid: bid)
+                engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开")
+                if !launched {
+                    Thread.sleep(forTimeInterval: 1.0)
+                    launched = manager.launchApp(bid: bid)
+                    engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开")
                 }
                 self.finish(success: "插件已加载，正在打开 \(appName)。退出后插件自动移除。")
             } catch {
@@ -1004,6 +1034,7 @@ final class GameInjector: ObservableObject {
         guard !isWorking else { return }
         isWorking = true
         statusText = "正在处理…"
+        _ = nextWorkToken()
         let engine = ImportEngine.shared
         engine.log("🚀 \(target.buttonTitle)：开始处理")
 
@@ -1037,6 +1068,12 @@ final class GameInjector: ObservableObject {
             let bgTask = BackgroundRunner.begin("Inject")
             defer { BackgroundRunner.end(bgTask) }
 
+            // 把动态注入的每一步写到按钮标题上：卡住时能直接看出停在哪一步
+            InjectorV3.dynamicProgressHandler = { [weak self] text in
+                DispatchQueue.main.async { self?.statusText = text }
+            }
+            defer { InjectorV3.dynamicProgressHandler = nil }
+
             let dynamic = InjectorV3.selectedInjectionMode == .dynamic
             let wasRunning = !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty
 
@@ -1065,19 +1102,17 @@ final class GameInjector: ObservableObject {
                 }
 
                 // 6. jump to the game
-                //    动态注入且游戏本来没在跑：injector 已把它拉起到前台，不再重复 openApplication；
-                //    静态注入 / 目标原先在后台时才需要跳转。
-                if !dynamic || wasRunning {
-                    Thread.sleep(forTimeInterval: 0.8)
-                    var launched = manager.launchApp(bid: bid)
-                    engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开游戏")
-                    if !launched {
-                        Thread.sleep(forTimeInterval: 1.0)
-                        launched = manager.launchApp(bid: bid)
-                        engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开游戏")
-                    }
-                } else {
-                    engine.log("📲 目标已由动态注入唤起，无需再次跳转")
+                //    成功之后统一在主线程再发一次 openApplication：动态注入时目标可能就是我们
+                //    拉起来的、已经在前面，这只是一次「带到前台」，不会重启进程。
+                InjectorV3.dynamicProgressHandler = nil
+                DispatchQueue.main.async { self.statusText = "正在打开游戏…" }
+                Thread.sleep(forTimeInterval: 0.5)
+                var launched = manager.launchApp(bid: bid)
+                engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开游戏")
+                if !launched {
+                    Thread.sleep(forTimeInterval: 1.0)
+                    launched = manager.launchApp(bid: bid)
+                    engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开游戏")
                 }
                 self.finish(success: "插件已加载，正在打开游戏。退出游戏后插件自动移除。")
             } catch {
