@@ -157,3 +157,10 @@ terminateApp（杀掉目标进程 → 进程内 dlopen 的 dylib 随之消失）
      - 注入后目标 App 闪退 → 先 `eject`（`trollfoolscli eject`/UI 推出）再排查插件本身。
 4. **未在本机验证**：当前环境为 Windows、无 Swift/Xcode 工具链，未编译；已做的是静态检查
    （括号配平、pbxproj 结构、entitlements plist 解析）。首次编译如报错请把 Xcode 报错行贴出来再修。
+
+---
+
+## 7. 追加修正（build 259）
+
+- **动态注入不杀运行中的目标**：`GameInjector.injectAndLaunch` 只在静态模式才 `killRunningApp`；动态模式目标在跑就直接注入当前进程（与雪柳 `findPID → opainject` 一致），没跑才 `openApplication` 拉起并等待。
+- **底栏磨砂**：`NativeAppearance.apply()` 在 `TrollFoolsApp.init()` 里给 `UITabBarAppearance` 设 `configureWithDefaultBackground` + `systemChromeMaterial` 模糊，并同步 `scrollEdgeAppearance`（iOS 15+），底栏不再透明。

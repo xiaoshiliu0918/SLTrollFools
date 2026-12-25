@@ -70,3 +70,23 @@
 - 部署目标仍是 **iOS 14**：本轮用到的 API 均为 iOS 14 可用（`InsetGroupedListStyle`、`Menu`、`Label`、`ProgressView`、`navigationBarTrailing`、`ToolbarItem`、`Section(header:footer:content:)`、`SwitchToggleStyle(tint:)`…）；未用 `.searchable` / `.tint` / `foregroundStyle` / `NavigationStack` 等 iOS 15+ API。
 - **未在本机编译**（Windows 无 Swift/Xcode 工具链）。已做静态检查：括号配平、引用符号存在性、Assets JSON 合法、`plutil` 级别手检。首次 `make package FINALPACKAGE=1` 如报错，把 Xcode 报错行贴来即可修。
 - 想退回上一版（SL 柔光玻璃）风格：把 `TrollFoolsApp.swift` 的根视图换回一个使用旧组件的 View 即可（旧组件代码仍在 `TempHome.swift` 未删）；或从 git 恢复 `TempHome.swift` / `SettingsView.swift` / `AccentColor.colorset` 三个文件。
+
+---
+
+## 5. 追加修正（build 259）
+
+### 5.1 底栏磨砂（Tab 栏不再透明）
+- 现象：iOS 15+ 的系统 `UITabBar` 在「停在滚动边缘 / 内容没滚到底栏下面」时默认是**透明底**，底部只剩一排悬空的图标与文字。
+- 修正：新增 `NativeAppearance.apply()`（`TempHome.swift`），在 `TrollFoolsApp.init()` 最前面调用：
+  - `UITabBarAppearance.configureWithDefaultBackground()` + `backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)`（系统毛玻璃 + 顶部分隔线）
+  - `standardAppearance` 与 iOS 15+ 的 `scrollEdgeAppearance` 都指向这套 appearance → 任何滚动位置都保持磨砂
+  - 只在启动时设置一次，深浅色自动适配；导航栏保持系统默认（大标题区域不着色）。
+- 对应代码：`TempHome.swift` 的 `enum NativeAppearance`、`TrollFoolsApp.swift` 的 `init()`。
+
+### 5.2 动态注入不再强杀运行中的目标 App（和雪柳一致）
+- 现象：点「注入并启动」时目标若正在运行也会被 `killRunningApp` 杀掉重启 —— 这是旧版**静态注入**留下的前置条件（改写磁盘 Mach-O 必须让进程退出）。雪柳的 `DynamicInjector` 是 `findPID → 在跑就直接 opainject，没跑才 launchApp + waitForAppLaunch`。
+- 修正：`GameInjector.injectAndLaunch(...)`（两个重载）改成只有 `InjectorV3.selectedInjectionMode == .static` 才 `killRunningApp`；动态模式下：
+  - 目标在跑 → `ensureTargetAppIsRunning()` 取到现有 pid，直接 `opainject <pid> <dylib>`（远程 dlopen 到当前进程），不杀后台；
+  - 目标没跑 → 才 `openApplication` 拉起并轮询等待后注入。
+  - 日志会多一行「🔁 目标正在运行：动态注入直接注入当前进程，不杀后台」。
+- 静态模式行为不变（仍先杀进程再改写、重签）。

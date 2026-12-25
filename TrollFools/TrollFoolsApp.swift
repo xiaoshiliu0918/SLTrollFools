@@ -14,6 +14,7 @@ struct TrollFoolsApp: SwiftUI.App {
     var isDisclaimerHidden: Bool = false
 
     init() {
+        NativeAppearance.apply()
         try? FileManager.default.removeItem(at: InjectorV3.temporaryRoot)
         // TempInject: restore orphan sessions whose watchdog has died
         DispatchQueue.global(qos: .utility).async {

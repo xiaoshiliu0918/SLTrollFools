@@ -939,9 +939,15 @@ final class GameInjector: ObservableObject {
 
             DispatchQueue.main.async { self.statusText = "正在加载 \(plugins.count) 个插件…" }
 
-            // 1. kill the app if running (inject requires it not running)
-            killRunningApp(bid: bid)
-            Thread.sleep(forTimeInterval: 0.5)
+            // 1. 只有静态注入需要先结束运行中的目标（要改写磁盘上的 Mach-O，进程必须退出）。
+            //    动态注入（opainject）相反：目标在跑就直接注入到当前进程、不杀后台；
+            //    没跑时由 InjectorV3 内部拉起并等待后再注入（对应雪柳的 findPID → opainject）。
+            if InjectorV3.selectedInjectionMode == .static {
+                killRunningApp(bid: bid)
+                Thread.sleep(forTimeInterval: 0.5)
+            } else if !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty {
+                engine.log("🔁 目标正在运行：动态注入直接注入当前进程，不杀后台")
+            }
 
             // 2. inject (non-persistent)
             do {
@@ -1012,9 +1018,13 @@ final class GameInjector: ObservableObject {
 
             DispatchQueue.main.async { self.statusText = "正在加载 \(plugins.count) 个插件…" }
 
-            // 3. kill the game if running (inject requires it not running)
-            killRunningApp(bid: bid)
-            Thread.sleep(forTimeInterval: 0.5)
+            // 3. 静态注入才需要先结束运行中的目标；动态注入直接注入运行中的进程，不杀后台
+            if InjectorV3.selectedInjectionMode == .static {
+                killRunningApp(bid: bid)
+                Thread.sleep(forTimeInterval: 0.5)
+            } else if !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty {
+                engine.log("🔁 目标正在运行：动态注入直接注入当前进程，不杀后台")
+            }
 
             // 4. inject (non-persistent)
             do {
@@ -1596,6 +1606,24 @@ enum NativeTheme {
     static let green = Color(UIColor.systemGreen)
     static let red = Color(UIColor.systemRed)
     static let gray = Color(UIColor.systemGray)
+}
+
+// MARK: - 原生外观（Tab 栏磨砂）
+
+/// iOS 15+ 的系统 Tab 栏在「停在滚动边缘 / 内容没有压到底栏」时默认退化成透明底，
+/// 看起来像一排悬空文字。这里把 `UITabBarAppearance` 统一改成系统毛玻璃
+/// （`configureWithDefaultBackground` + `systemChromeMaterial` 模糊 + 顶部分隔线），
+/// 并把 `scrollEdgeAppearance` 一起设上，浅色 / 深色自动适配。
+enum NativeAppearance {
+    static func apply() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
+        UITabBar.appearance().standardAppearance = appearance
+        if #available(iOS 15.0, *) {
+            UITabBar.appearance().scrollEdgeAppearance = appearance
+        }
+    }
 }
 
 // MARK: - Haptics（触感反馈）
