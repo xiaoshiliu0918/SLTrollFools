@@ -90,3 +90,17 @@
   - 目标没跑 → 才 `openApplication` 拉起并轮询等待后注入。
   - 日志会多一行「🔁 目标正在运行：动态注入直接注入当前进程，不杀后台」。
 - 静态模式行为不变（仍先杀进程再改写、重签）。
+
+---
+
+## 6. 追加修正（build 260）：没开 App 时「唤起并注入」没效果
+
+- **现象**：目标 App 没在运行时点「注入并启动」→ App 被唤起了，但插件没效果；必须先把目标 App 打开放到后台，再回来注入才有效。
+- **原因**：动态注入在 `InjectorV3.ensureTargetAppIsRunning()` 里 `openApplicationWithBundleID` 把目标 App 拉到前台后，**SL 自己立刻进入后台**。没有申请后台执行时间时，iOS 很快把 SL 挂起 → `Thread.sleep(1.0)` 之后的 `opainject` 还没跑完就被冻住，注入等于没发生（切回 SL 才会继续）。另外，注入后 `asyncAfter(0.8)` 的第二次 `launchApp` 会对「正在启动中」的目标再发一次 `openApplication`，也是多余的风险点。
+- **修正**：
+  1. 新增 `BackgroundRunner`（`UIApplication.beginBackgroundTask(withName:expirationHandler:)` / `endBackgroundTask`）。`GameInjector.injectAndLaunch` 两个重载都在后台闭包开头 `let bgTask = BackgroundRunner.begin("Inject")` + `defer { BackgroundRunner.end(bgTask) }`，把「拉起 → 等 pid → 注入 → 看门狗 → 跳转」整段包进约 30 秒的后台执行时间里。
+  2. 注入完的跳转改为 `if !dynamic || wasRunning { sleep 0.8 → launchApp → 失败重试 }`：动态注入且目标本来没跑 → **不再重复 `openApplication`**（ensure 已把它拉到前台）；目标原先在后台（或静态注入）→ 才 `launchApp` 切前台。
+  3. 两种情形都保留「退出 App 自动删除插件」：注入完照旧 `writeState` + `spawnWatchdog`（`trollfoolscli watch` 等到目标退出 → `eject` 删掉 Frameworks 里的 dylib / framework / bundle，必要时清 substrate）。
+- **现在的行为**：
+  - App 没开：点「注入并启动」→ 拉起 App（前台）→ 注入到刚起的进程 → 用户退出 App → 看门狗删插件文件。
+  - App 在后台：点「注入并启动」→ 不杀后台、直接注入当前进程 → 切到该 App → 退出 App → 看门狗删插件文件。

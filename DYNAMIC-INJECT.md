@@ -164,3 +164,11 @@ terminateApp（杀掉目标进程 → 进程内 dlopen 的 dylib 随之消失）
 
 - **动态注入不杀运行中的目标**：`GameInjector.injectAndLaunch` 只在静态模式才 `killRunningApp`；动态模式目标在跑就直接注入当前进程（与雪柳 `findPID → opainject` 一致），没跑才 `openApplication` 拉起并等待。
 - **底栏磨砂**：`NativeAppearance.apply()` 在 `TrollFoolsApp.init()` 里给 `UITabBarAppearance` 设 `configureWithDefaultBackground` + `systemChromeMaterial` 模糊，并同步 `scrollEdgeAppearance`（iOS 15+），底栏不再透明。
+
+---
+
+## 8. 追加修正（build 260）
+
+- **没开 App 时「唤起并注入」无效** → 新增 `BackgroundRunner`（`beginBackgroundTask` / `endBackgroundTask`），`GameInjector.injectAndLaunch` 整段流程申请后台执行时间，避免 SL 被 `openApplication` 送到后台后立刻挂起、`opainject` 没跑完就被冻住。
+- 动态注入且目标本来没跑时，注入完成后不再重复 `openApplication`（ensureTargetAppIsRunning 已把目标拉到前台）；目标原先在后台才 `launchApp` 切前台。
+- 两种情形都靠 `trollfoolscli watch` 看门狗在目标退出后 `eject` 清理插件文件。

@@ -933,6 +933,15 @@ final class GameInjector: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
+            // 「唤起并注入」时目标 App 会被拉到前台，本 App 随即进入后台；不申请后台执行时间，
+            // 系统会在 sleep / opainject 跑完之前把本 App 挂起 → 表现为「唤起了但插件没效果」。
+            // 整段流程（拉起 → 等 pid → 注入 → 看门狗 → 跳转）放在一个后台任务里，跑完再结束。
+            let bgTask = BackgroundRunner.begin("Inject")
+            defer { BackgroundRunner.end(bgTask) }
+
+            let dynamic = InjectorV3.selectedInjectionMode == .dynamic
+            let wasRunning = !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty
+
             let names = plugins.map { $0.lastPathComponent }.joined(separator: ", ")
             engine.log("🩺 目标 App：\(bid)")
             engine.log("💉 注入 \(plugins.count) 个插件：\(names)…")
@@ -942,10 +951,10 @@ final class GameInjector: ObservableObject {
             // 1. 只有静态注入需要先结束运行中的目标（要改写磁盘上的 Mach-O，进程必须退出）。
             //    动态注入（opainject）相反：目标在跑就直接注入到当前进程、不杀后台；
             //    没跑时由 InjectorV3 内部拉起并等待后再注入（对应雪柳的 findPID → opainject）。
-            if InjectorV3.selectedInjectionMode == .static {
+            if !dynamic {
                 killRunningApp(bid: bid)
                 Thread.sleep(forTimeInterval: 0.5)
-            } else if !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty {
+            } else if wasRunning {
                 engine.log("🔁 目标正在运行：动态注入直接注入当前进程，不杀后台")
             }
 
@@ -968,15 +977,20 @@ final class GameInjector: ObservableObject {
                 }
 
                 // 4. jump to the app
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    let launched = manager.launchApp(bid: bid)
+                //    动态注入且目标本来没在跑：injector 内部已经把它拉起到前台，不再重复
+                //    openApplication（避免对正在启动中的 App 再发一次启动请求）。
+                //    其余情况（静态注入 / 目标原先在后台）才需要跳转。
+                if !dynamic || wasRunning {
+                    Thread.sleep(forTimeInterval: 0.8)
+                    var launched = manager.launchApp(bid: bid)
                     engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开")
                     if !launched {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                            let retry = manager.launchApp(bid: bid)
-                            engine.log(retry ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开")
-                        }
+                        Thread.sleep(forTimeInterval: 1.0)
+                        launched = manager.launchApp(bid: bid)
+                        engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开")
                     }
+                } else {
+                    engine.log("📲 目标已由动态注入唤起，无需再次跳转")
                 }
                 self.finish(success: "插件已加载，正在打开 \(appName)。退出后插件自动移除。")
             } catch {
@@ -1018,11 +1032,19 @@ final class GameInjector: ObservableObject {
 
             DispatchQueue.main.async { self.statusText = "正在加载 \(plugins.count) 个插件…" }
 
+            // 申请后台执行时间：目标被拉到前台后本 App 立刻进后台，不申请的话会被系统挂起，
+            // 注入（opainject）没跑完就被冻住（见 injectAndLaunch(appName:...) 里的说明）。
+            let bgTask = BackgroundRunner.begin("Inject")
+            defer { BackgroundRunner.end(bgTask) }
+
+            let dynamic = InjectorV3.selectedInjectionMode == .dynamic
+            let wasRunning = !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty
+
             // 3. 静态注入才需要先结束运行中的目标；动态注入直接注入运行中的进程，不杀后台
-            if InjectorV3.selectedInjectionMode == .static {
+            if !dynamic {
                 killRunningApp(bid: bid)
                 Thread.sleep(forTimeInterval: 0.5)
-            } else if !ProcessUtil.pidsOfApp(at: bundleURL).isEmpty {
+            } else if wasRunning {
                 engine.log("🔁 目标正在运行：动态注入直接注入当前进程，不杀后台")
             }
 
@@ -1043,15 +1065,19 @@ final class GameInjector: ObservableObject {
                 }
 
                 // 6. jump to the game
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    let launched = manager.launchApp(bid: bid)
+                //    动态注入且游戏本来没在跑：injector 已把它拉起到前台，不再重复 openApplication；
+                //    静态注入 / 目标原先在后台时才需要跳转。
+                if !dynamic || wasRunning {
+                    Thread.sleep(forTimeInterval: 0.8)
+                    var launched = manager.launchApp(bid: bid)
                     engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开游戏")
                     if !launched {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                            let retry = manager.launchApp(bid: bid)
-                            engine.log(retry ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开游戏")
-                        }
+                        Thread.sleep(forTimeInterval: 1.0)
+                        launched = manager.launchApp(bid: bid)
+                        engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开游戏")
                     }
+                } else {
+                    engine.log("📲 目标已由动态注入唤起，无需再次跳转")
                 }
                 self.finish(success: "插件已加载，正在打开游戏。退出游戏后插件自动移除。")
             } catch {
@@ -1622,6 +1648,40 @@ enum NativeAppearance {
         UITabBar.appearance().standardAppearance = appearance
         if #available(iOS 15.0, *) {
             UITabBar.appearance().scrollEdgeAppearance = appearance
+        }
+    }
+}
+
+// MARK: - 后台执行时间（「唤起并注入」时保活）
+
+/// 调 `openApplicationWithBundleID` 把目标 App 拉到前台后，本 App 会进入后台；
+/// iOS 很快会把它挂起，导致后续的 `opainject` 注入还没跑完就被冻住
+/// —— 表现为「目标 App 被唤起了，但插件没效果 / 要切回本 App 才生效」。
+/// 这里用系统的 `beginBackgroundTask` 申请一段后台执行时间（约 30 秒），
+/// 把「拉起 → 等 pid → 注入 → 看门狗 → 跳转」整段流程包在里面，跑完再结束。
+enum BackgroundRunner {
+    static func begin(_ name: String) -> UIBackgroundTaskIdentifier {
+        let start: () -> UIBackgroundTaskIdentifier = {
+            var task: UIBackgroundTaskIdentifier = .invalid
+            task = UIApplication.shared.beginBackgroundTask(withName: name) {
+                // 到期兜底：结束任务，避免被系统强杀
+                if task != .invalid {
+                    UIApplication.shared.endBackgroundTask(task)
+                    task = .invalid
+                }
+            }
+            return task
+        }
+        if Thread.isMainThread { return start() }
+        return DispatchQueue.main.sync(execute: start)
+    }
+
+    static func end(_ task: UIBackgroundTaskIdentifier) {
+        guard task != .invalid else { return }
+        if Thread.isMainThread {
+            UIApplication.shared.endBackgroundTask(task)
+        } else {
+            DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
         }
     }
 }
