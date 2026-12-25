@@ -161,7 +161,6 @@ struct SettingsView: View {
                     }
                     .toggleStyle(SwitchToggleStyle(tint: NativeTheme.tint))
                 }
-            }
                 // MARK: 诊断日志
 
                 Section(
@@ -282,8 +281,8 @@ struct RuntimeLogView: View {
     var body: some View {
         List {
             Section {
-                ForEach(Array(engine.logs.enumerated()), id: \.offset) { item in
-                    Text(item.element)
+                ForEach(Array(engine.logs.indices), id: \.self) { idx in
+                    Text(engine.logs[idx])
                         .font(.system(size: 12, design: .monospaced))
                         .textSelectionCompatibility()
                 }
