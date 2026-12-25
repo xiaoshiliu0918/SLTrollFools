@@ -40,3 +40,29 @@ struct CmdList: ParsableCommand {
             }
     }
 }
+
+struct CmdLaunch: ParsableCommand {
+    static var configuration = CommandConfiguration(
+        commandName: "launch",
+        abstract: "Launch an application by bundle identifier."
+    )
+
+    @Argument(help: "The bundle identifier of the application.")
+    var bundleIdentifier: String
+
+    @Flag(name: [.customLong("sbs")], help: "Use SBSLaunchApplicationWithIdentifier instead of LSApplicationWorkspace.")
+    var useSBS: Bool = false
+
+    func run() throws {
+        if useSBS {
+            let code = AppLauncher.sbsLaunch(bundleID: bundleIdentifier)
+            print("SBSLaunchApplicationWithIdentifier -> \(code.map(String.init) ?? "nil")")
+            guard code == 0 else { throw ExitCode(2) }
+            return
+        }
+        // 子进程里没有 UIApplication 主线程概念，直接调 LSApplicationWorkspace 即可
+        let ok = LSApplicationWorkspace.default().openApplication(withBundleID: bundleIdentifier)
+        print("openApplicationWithBundleID -> \(ok ? 1 : 0)")
+        guard ok else { throw ExitCode(1) }
+    }
+}

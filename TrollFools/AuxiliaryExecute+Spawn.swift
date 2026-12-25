@@ -351,10 +351,18 @@ public extension AuxiliaryExecute {
         var waitResult: Int32 = 0
         var isTimeout = false
 
-        let timerSource = DispatchSource.makeTimerSource(flags: [], queue: processControlQueue)
+        // 计时器必须放在独立队列：原来和 processSource 共用串行队列，
+        // 一旦 processSource 回调卡在下面的管道 EOF 等待里，计时器就永远跑不到、超时形同虚设。
+        let timerQueue = DispatchQueue(label: "wiki.qaq.AuxiliaryExecute.timeoutTimer", qos: .userInteractive)
+        let timerSource = DispatchSource.makeTimerSource(flags: [], queue: timerQueue)
         timerSource.setEventHandler {
             isTimeout = true
             kill(pid, SIGKILL)
+            // 兜底：若子进程退出后管道仍被它 fork 出去的孙进程持有（比如 opainject 内 spawn 的 helper），
+            // 取消 source（cancel handler 会安全地关闭读端并 signal），避免 sem.wait() 死等。
+            // 注意：不要在这里直接 close，否则和 cancel handler 里的 close 构成双重 close。
+            stdoutSource.cancel()
+            stderrSource.cancel()
         }
 
         let processSource = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: processControlQueue)
@@ -366,8 +374,15 @@ public extension AuxiliaryExecute {
             processSource.cancel()
             timerSource.cancel()
 
-            stdoutSem.wait()
-            stderrSem.wait()
+            // 最多等 3 秒管道 EOF；超过就直接取消 source，避免孙进程持有写端导致永久阻塞
+            if stdoutSem.wait(timeout: .now() + 3) == .timedOut {
+                stdoutSource.cancel()
+                _ = stdoutSem.wait(timeout: .now() + 1)
+            }
+            if stderrSem.wait(timeout: .now() + 3) == .timedOut {
+                stderrSource.cancel()
+                _ = stderrSem.wait(timeout: .now() + 1)
+            }
 
             let terminationReason: TerminationReason
             if WIFSIGNALED(status) {

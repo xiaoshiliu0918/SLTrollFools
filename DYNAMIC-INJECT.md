@@ -187,3 +187,19 @@ build 260 的回归表现：目标 App 没开 → 点「注入并启动」→ �
 5. **界面超时兜底**：`GameInjector` 每次任务装一个 100 秒兜底，到点强制复位按钮并弹「注入超时」，绝不会永远停在「正在加载…」。
 6. **成功后统一跳转前台**：`manager.launchApp(bid:)` 现在内部走主线程 sync；动态 / 静态、目标原先在不在跑，成功之后都调一次（对已运行的目标只是「带到前台」，不会重启进程）。
 7. 保留 build 259/260 的其余行为：动态注入不杀后台；`BackgroundRunner` 后台执行时间保活；`writeState` + `spawnWatchdog`（`trollfoolscli watch` → 退出自动 `eject`）。
+
+
+---
+
+## 10. 追加修正（build 262）——多路拉起 + 修复子进程管道死锁 + 结果/日志可视化
+
+针对 261「目标 App 没开时仍唤不起游戏」：
+
+1. **修 `AuxiliaryExecute` 死锁**：超时计时器原本和 `processSource` 共用串行队列 `processControlQueue`，一旦进程退出回调卡在 `stdoutSem.wait()`（例如 `opainject` 内 spawn 的 helper 孙进程持有 stdout/stderr 管道写端不关闭），计时器也永远执行不到，导致 261 加的 25s 超时失效、SL 永远停在「正在加载」。现改为：独立队列计时；超时或退出后等管道 EOF 最多各 3 秒，超时取消 `DispatchSourceRead`（由 cancel handler 关闭 fd 并 signal）。
+2. **多路拉起（`AppLauncher`，在 `Execute.swift`，App 与 CLI 共用）**：
+   - 第 1 路：主线程 `LSApplicationWorkspace.openApplication(withBundleID:)`；
+   - 第 2 路：`SBSLaunchApplicationWithIdentifier`（dlopen `SpringBoardServices.framework`，主线程调用）——即使第 1 路把进程「只预热在后台」也补发一次，确保切到前台；
+   - 第 3 路：独立子进程 `trollfoolscli launch <bid>`（CLI 新增 `launch` 子命令，支持 `--sbs`）。
+   - 注入前确保切前台 + 稳定 2 秒再 `opainject`；注入成功后统一再发 `lsOpen` + `sbsLaunch`。
+3. **结果弹窗显示真实执行详情**：注入详情（模式、`open=`/`sbs=`/`cli=` 返回值、pid、看门狗状态、跳转返回值、当前进程是否在运行）直接写进结果弹窗，失败时标题为「注入未完成」并附完整原因。
+4. **运行日志页**：「高级选项 → 运行日志」可查看 `ImportEngine` 事件日志、最近一次注入详情，右上角「复制」一键复制版本/注入方式/详情/日志。

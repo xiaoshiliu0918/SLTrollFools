@@ -162,6 +162,27 @@ struct SettingsView: View {
                     .toggleStyle(SwitchToggleStyle(tint: NativeTheme.tint))
                 }
             }
+                // MARK: 诊断日志
+
+                Section(
+                    header: Text("诊断"),
+                    footer: FootnoteText("注入没生效 / 没唤起时，点这里查看详细执行过程，点右上角「复制」后发给开发者。")
+                ) {
+                    NavigationLink(destination: RuntimeLogView()) {
+                        HStack(spacing: 12) {
+                            LeadTile(symbol: "doc.text.magnifyingglass", color: NativeTheme.indigo)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("运行日志")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(.primary)
+                                Text("查看拉起 / 注入的详细记录与最近结果")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
             .listStyle(InsetGroupedListStyle())
             .navigationTitle("高级选项")
             .navigationBarTitleDisplayMode(.inline)
@@ -238,3 +259,64 @@ struct SettingsView: View {
         .opacity(hasApp ? 1 : 0.55)
     }
 }
+
+// MARK: - 运行日志页
+
+struct RuntimeLogView: View {
+    @ObservedObject private var engine = ImportEngine.shared
+    @State private var didCopy = false
+
+    private var fullText: String {
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")"
+        var lines: [String] = ["SL 版本：\(version)", "注入方式：\(InjectorV3.selectedInjectionMode.nativeTitle)", ""]
+        if let report = Optional(GameInjector.shared.lastWorkReport), !report.isEmpty {
+            lines.append("—— 最近一次注入详情 ——")
+            lines.append(report)
+            lines.append("")
+        }
+        lines.append("—— 事件日志 ——")
+        lines.append(contentsOf: engine.logs)
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array(engine.logs.enumerated()), id: \.offset) { item in
+                    Text(item.element)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelectionCompatibility()
+                }
+                if engine.logs.isEmpty {
+                    Text("暂无日志（执行一次注入后会在这里显示）")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
+        .navigationTitle("运行日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(didCopy ? "已复制" : "复制") {
+                    UIPasteboard.general.string = fullText
+                    didCopy = true
+                    Haptics.notify(.success)
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func textSelectionCompatibility() -> some View {
+        if #available(iOS 15.0, *) {
+            self.textSelection(.enabled)
+        } else {
+            self
+        }
+    }
+}
+

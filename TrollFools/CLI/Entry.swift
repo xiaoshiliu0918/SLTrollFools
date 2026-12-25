@@ -20,6 +20,7 @@ struct Entry: ParsableCommand {
             CmdInject.self,
             CmdEject.self,
             CmdWatch.self,
+            CmdLaunch.self,
         ]
     )
 }

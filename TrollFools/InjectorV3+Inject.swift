@@ -106,18 +106,14 @@ extension InjectorV3 {
     /// 万一哪一步卡住，一眼就能看出停在哪。回调在后台线程上触发，实现方自己切主线程。
     static var dynamicProgressHandler: ((String) -> Void)?
 
+    /// 最近一次动态注入里「拉起目标 App」的诊断报告（例如 `open=1；sbs=0；pid=1234`），
+    /// 供 `GameInjector` 在结果弹窗里展示给用户。
+    static var lastLaunchReport: String = ""
+
     /// 把 `openApplicationWithBundleID:` 放到**主线程**执行并等它返回。
-    ///
-    /// 在后台线程直接调 `LSApplicationWorkspace` 的拉起接口，实测会出现「返回 true 但目标
-    /// 并没有被拉起」的情况（build 260 的回归）；原版 TrollFools 的「注入并启动」
-    /// （`TempInjectManager.launchApp` 在 main 上调用）和雪柳的 `launchApp` 都是在主线程调用的。
     @discardableResult
     static func launchAppOnMain(bundleID: String) -> Bool {
-        let open: () -> Bool = {
-            LSApplicationWorkspace.default().openApplication(withBundleID: bundleID)
-        }
-        if Thread.isMainThread { return open() }
-        return DispatchQueue.main.sync(execute: open)
+        AppLauncher.lsOpen(bundleID: bundleID)
     }
 
     /// 与雪柳 `DynamicInjector.prepareDylib` 相同的判据：目标主程序是否已链接 CydiaSubstrate。
@@ -228,46 +224,30 @@ extension InjectorV3 {
 
         DDLogInfo("Target app is not running, launching \(appID ?? "")", ddlog: logger)
         Self.dynamicProgressHandler?("正在拉起目标 App…")
-        // 必须在主线程拉起：后台线程直接调 openApplicationWithBundleID 会「返回 true 但不拉起」
-        guard Self.launchAppOnMain(bundleID: appID) else {
-            throw Error.generic(NSLocalizedString("Unable to launch the target application.", comment: ""))
+        let cliURL = Bundle.main.bundleURL.appendingPathComponent("trollfoolscli")
+        let result = AppLauncher.ensureRunning(
+            bundleID: appID,
+            bundleURL: bundleURL,
+            bringToFront: true,
+            cliBinaryURL: FileManager.default.isExecutableFile(atPath: cliURL.path) ? cliURL : nil,
+            timeout: 35
+        )
+        Self.lastLaunchReport = result.report
+        DDLogInfo("Launch report: \(result.report)", ddlog: logger)
+
+        guard !result.pids.isEmpty else {
+            throw Error.generic("目标 App 拉起失败（\(result.report)）")
         }
 
-        // 等进程出现（最多 40 秒），期间每秒刷新一次进度文字
-        let waitSeconds: TimeInterval = 40
-        let waitDeadline = Date().addingTimeInterval(waitSeconds)
-        var lastReport = Date.distantPast
-        while true {
-            Thread.sleep(forTimeInterval: 0.2)
-            pids = ProcessUtil.pidsOfApp(at: bundleURL)
-            if !pids.isEmpty {
-                break
-            }
-            if Date() >= waitDeadline {
-                break
-            }
-            if Date().timeIntervalSince(lastReport) >= 1.0 {
-                lastReport = Date()
-                let waited = Int(max(0, waitSeconds - waitDeadline.timeIntervalSinceNow))
-                Self.dynamicProgressHandler?("等待 App 启动… \(waited)s")
-            }
-        }
-
-        guard !pids.isEmpty else {
-            throw Error.generic(NSLocalizedString("The target application did not launch in time.", comment: ""))
-        }
-
-        // 进程刚出现时主线程还在 dyld 里映射镜像：马上 opainject 容易失败、甚至把目标带崩
-        // （雪柳的 waitForAppLaunch 是进程一出现就注入）。这里多等 2 秒让进程稳定下来。
-        Self.dynamicProgressHandler?("App 已启动，等待就绪…")
-        let readyDeadline = Date().addingTimeInterval(2.0)
-        while Date() < readyDeadline {
-            Thread.sleep(forTimeInterval: 0.25)
-        }
+        // 确保目标到了前台（有些拉起方式只把进程预热在后台）
+        Self.dynamicProgressHandler?("正在把 App 切到前台…")
+        _ = AppLauncher.sbsLaunch(bundleID: appID)
+        _ = Self.launchAppOnMain(bundleID: appID)
+        Thread.sleep(forTimeInterval: 1.0)
 
         pids = ProcessUtil.pidsOfApp(at: bundleURL)
         guard !pids.isEmpty else {
-            throw Error.generic(NSLocalizedString("The target application exited right after launch.", comment: ""))
+            throw Error.generic("目标 App 刚启动就退出了（\(result.report)）")
         }
         return pids
     }

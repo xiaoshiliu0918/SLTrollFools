@@ -900,6 +900,8 @@ final class GameInjector: ObservableObject {
 
     /// 每次开始新任务 +1；超时兜底靠它判断回调是否还属于当前这次任务。
     private var workToken = 0
+    /// 最近一次任务的完整执行详情（拉起方式、pid、看门狗、跳转结果），结果弹窗与日志共用。
+    private(set) var lastWorkReport: String = ""
 
     /// 开始一次任务：领一个新编号，并装好界面超时兜底。
     private func nextWorkToken() -> Int {
@@ -959,6 +961,8 @@ final class GameInjector: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            var detail: [String] = []
+            InjectorV3.lastLaunchReport = ""
 
             // 「唤起并注入」时目标 App 会被拉到前台，本 App 随即进入后台；不申请后台执行时间，
             // 系统会在 sleep / opainject 跑完之前把本 App 挂起 → 表现为「唤起了但插件没效果」。
@@ -995,6 +999,10 @@ final class GameInjector: ObservableObject {
             do {
                 let injector = try InjectorV3(bundleURL, loggerType: .os)
                 try injector.inject(plugins, shouldPersist: false)
+                detail.append("✅ 注入完成（模式：\(dynamic ? "动态" : "静态")）")
+                if dynamic {
+                    detail.append("拉起：\(InjectorV3.lastLaunchReport.isEmpty ? "目标原本已在运行" : InjectorV3.lastLaunchReport)")
+                }
                 engine.log("✅ 注入完成")
 
                 // 3. record session + spawn detached watchdog
@@ -1006,8 +1014,10 @@ final class GameInjector: ObservableObject {
                     try manager.spawnWatchdog(bid: bid)
                     engine.log("🐕 看门狗已启动（退出后自动还原）")
                 } catch {
+                    detail.append("⚠️ 看门狗未启动：\(error.localizedDescription)")
                     engine.log("⚠️ 看门狗启动失败：\(error.localizedDescription)；注入已生效，下次打开本 App 时自动还原")
                 }
+                detail.append("🐕 看门狗：已启动")
 
                 // 4. jump to the app
                 //    成功之后统一在主线程再发一次 openApplication：动态注入时目标可能就是我们
@@ -1015,17 +1025,19 @@ final class GameInjector: ObservableObject {
                 InjectorV3.dynamicProgressHandler = nil
                 DispatchQueue.main.async { self.statusText = "正在打开 \(appName)…" }
                 Thread.sleep(forTimeInterval: 0.5)
-                var launched = manager.launchApp(bid: bid)
-                engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开")
-                if !launched {
-                    Thread.sleep(forTimeInterval: 1.0)
-                    launched = manager.launchApp(bid: bid)
-                    engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开")
-                }
-                self.finish(success: "插件已加载，正在打开 \(appName)。退出后插件自动移除。")
+                let launched = AppLauncher.lsOpen(bundleID: bid)
+                let sbsCode = AppLauncher.sbsLaunch(bundleID: bid)
+                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map(String.init) ?? "nil")")
+                let runningNow = ProcessUtil.pidsOfApp(at: bundleURL)
+                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map(String.init).joined(separator: ","))")")
+                let msg = (launched || sbsCode == 0)
+                    ? "已注入，正在打开 \(appName)。退出 App 后插件文件会自动清理。"
+                    : "插件已注入，但系统自动跳转返回失败。请手动点开游戏（插件已注入进程内有效）。"
+                self.finishDetailed(successMessage: msg, detail: detail, showSuccessAlert: launched || sbsCode == 0)
             } catch {
+                detail.append("❌ 失败：\(error.localizedDescription)")
                 engine.log("❌ 注入失败：\(error.localizedDescription)")
-                self.finish(alertOnly: "加载失败：\(error.localizedDescription)")
+                self.finishDetailed(successMessage: "", detail: detail, showSuccessAlert: false)
             }
         }
     }
@@ -1040,6 +1052,8 @@ final class GameInjector: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            var detail: [String] = []
+            InjectorV3.lastLaunchReport = ""
 
             // 1. resolve app
             guard let targetApp = self.resolveApp(target) else {
@@ -1089,6 +1103,10 @@ final class GameInjector: ObservableObject {
             do {
                 let injector = try InjectorV3(bundleURL, loggerType: .os)
                 try injector.inject(plugins, shouldPersist: false)
+                detail.append("✅ 注入完成（模式：\(dynamic ? "动态" : "静态")）")
+                if dynamic {
+                    detail.append("拉起：\(InjectorV3.lastLaunchReport.isEmpty ? "目标原本已在运行" : InjectorV3.lastLaunchReport)")
+                }
                 engine.log("✅ 注入完成")
 
                 // 5. record session + spawn detached watchdog
@@ -1096,8 +1114,10 @@ final class GameInjector: ObservableObject {
                 try manager.writeState(bid: bid, assetURLs: plugins)
                 do {
                     try manager.spawnWatchdog(bid: bid)
+                    detail.append("🐕 看门狗：已启动")
                     engine.log("🐕 看门狗已启动（退出游戏后自动还原）")
                 } catch {
+                    detail.append("⚠️ 看门狗未启动：\(error.localizedDescription)")
                     engine.log("⚠️ 看门狗启动失败：\(error.localizedDescription)；注入已生效，下次打开本 App 时自动还原")
                 }
 
@@ -1107,22 +1127,42 @@ final class GameInjector: ObservableObject {
                 InjectorV3.dynamicProgressHandler = nil
                 DispatchQueue.main.async { self.statusText = "正在打开游戏…" }
                 Thread.sleep(forTimeInterval: 0.5)
-                var launched = manager.launchApp(bid: bid)
-                engine.log(launched ? "📲 跳转指令已发送" : "⚠️ 跳转指令发送失败，请手动打开游戏")
-                if !launched {
-                    Thread.sleep(forTimeInterval: 1.0)
-                    launched = manager.launchApp(bid: bid)
-                    engine.log(launched ? "📲 重试跳转成功" : "❌ 重试跳转仍失败，请手动打开游戏")
-                }
-                self.finish(success: "插件已加载，正在打开游戏。退出游戏后插件自动移除。")
+                let launched = AppLauncher.lsOpen(bundleID: bid)
+                let sbsCode = AppLauncher.sbsLaunch(bundleID: bid)
+                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map(String.init) ?? "nil")")
+                let runningNow = ProcessUtil.pidsOfApp(at: bundleURL)
+                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map(String.init).joined(separator: ","))")")
+                let msg = (launched || sbsCode == 0)
+                    ? "插件已加载，正在打开游戏。退出后插件自动移除。"
+                    : "插件已注入，但系统自动拉起返回失败。请手动点开游戏确认插件是否生效。"
+                self.finishDetailed(successMessage: msg, detail: detail, showSuccessAlert: launched || sbsCode == 0)
             } catch {
+                detail.append("❌ 失败：\(error.localizedDescription)")
                 engine.log("❌ 注入失败：\(error.localizedDescription)")
-                self.finish(alertOnly: "加载失败：\(error.localizedDescription)")
+                self.finishDetailed(successMessage: "", detail: detail, showSuccessAlert: false)
+            }
+        }
+    }
+
+    private func finishDetailed(successMessage: String, detail: [String], showSuccessAlert: Bool) {
+        InjectorV3.dynamicProgressHandler = nil
+        let text = detail.joined(separator: "\n")
+        DispatchQueue.main.async {
+            self.lastWorkReport = text
+            self.isWorking = false
+            self.statusText = ""
+            if showSuccessAlert {
+                Haptics.notify(.success)
+                ImportEngine.shared.notice = TempAlertItem(title: "完成", message: successMessage + "\n\n—— 详情 ——\n" + text)
+            } else {
+                Haptics.notify(.error)
+                ImportEngine.shared.notice = TempAlertItem(title: "注入未完成", message: text + "\n\n（可在「高级选项 → 运行日志」里复制完整日志发给开发者）")
             }
         }
     }
 
     private func finish(alertOnly message: String) {
+        lastWorkReport = message
         DispatchQueue.main.async {
             Haptics.notify(.error)
             self.isWorking = false
