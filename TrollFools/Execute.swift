@@ -256,7 +256,7 @@ enum AppLauncher {
         var report: [String] = []
         var pids = ProcessUtil.pidsOfApp(at: bundleURL)
         if !pids.isEmpty {
-            report.append("已在运行 pid=\(pids.map(String.init).joined(separator: ","))")
+            report.append("已在运行 pid=\(pids.map { String($0) }.joined(separator: ","))")
             if bringToFront {
                 let ok = lsOpen(bundleID: bundleID)
                 report.append("切前台 open=\(ok ? 1 : 0)")
@@ -274,7 +274,7 @@ enum AppLauncher {
         // 第 2 路：SBSLaunchApplicationWithIdentifier（直接找 SpringBoard 启动到前台）。
         // 注意：即使第 1 路已经返回 true，也可能是「只预热在后台、没到前台」，所以这里也补调一次 sbs。
         let code = sbsLaunch(bundleID: bundleID)
-        report.append("sbs=\(code.map(String.init) ?? "nil")")
+        report.append("sbs=\(code.map { String($0) } ?? "nil")")
         if pids.isEmpty {
             pids = waitForPids(bundleURL: bundleURL, timeout: min(6, max(0, deadline.timeIntervalSinceNow)))
         }
@@ -282,7 +282,7 @@ enum AppLauncher {
         // 第 3 路：子进程 trollfoolscli launch <bid>（独立进程的 LaunchServices 上下文）
         if pids.isEmpty {
             let c = openViaSubprocess(cliBinaryURL: cliBinaryURL, bundleID: bundleID)
-            report.append("cli=\(c.map(String.init) ?? "nil")")
+            report.append("cli=\(c.map { String($0) } ?? "nil")")
             pids = waitForPids(bundleURL: bundleURL, timeout: max(0, deadline.timeIntervalSinceNow))
         }
 
@@ -291,7 +291,7 @@ enum AppLauncher {
             return ([], report.joined(separator: "；"))
         }
 
-        report.append("pid=\(pids.map(String.init).joined(separator: ","))")
+        report.append("pid=\(pids.map { String($0) }.joined(separator: ","))")
         // 等 dyld 映射完成，避免太早注入导致目标闪退或 dlopen 失败
         Thread.sleep(forTimeInterval: 2.0)
         pids = ProcessUtil.pidsOfApp(at: bundleURL)

@@ -412,7 +412,7 @@ final class StashManager {
             // 文件：扩展名须为插件类型，且不在插件 bundle 内部
             let ext = (item.url.lastPathComponent as NSString).pathExtension.lowercased()
             guard Self.pluginFileExtensions.contains(ext) else { return false }
-            let ancestors = item.relPath.split(separator: "/").dropLast().map(String.init)
+            let ancestors = item.relPath.split(separator: "/").dropLast().map { String($0) }
             return !ancestors.contains {
                 Self.pluginBundleExtensions.contains((($0 as NSString).pathExtension.lowercased()))
             }
@@ -447,7 +447,7 @@ final class StashManager {
     /// - 顶层/任意层级文件：扩展名为 dylib/zip/deb
     /// - .framework / .bundle 目录本身及其内部所有内容
     static func isPluginPath(_ rel: String) -> Bool {
-        let parts = rel.split(separator: "/").map(String.init)
+        let parts = rel.split(separator: "/").map { String($0) }
         guard let last = parts.last else { return false }
         // 位于插件 bundle 内部 → 属于插件的一部分
         if parts.count > 1 {
@@ -1027,9 +1027,9 @@ final class GameInjector: ObservableObject {
                 Thread.sleep(forTimeInterval: 0.5)
                 let launched = AppLauncher.lsOpen(bundleID: bid)
                 let sbsCode = AppLauncher.sbsLaunch(bundleID: bid)
-                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map(String.init) ?? "nil")")
+                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map { String($0) } ?? "nil")")
                 let runningNow = ProcessUtil.pidsOfApp(at: bundleURL)
-                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map(String.init).joined(separator: ","))")")
+                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map { String($0) }.joined(separator: ","))")")
                 let msg = (launched || sbsCode == 0)
                     ? "已注入，正在打开 \(appName)。退出 App 后插件文件会自动清理。"
                     : "插件已注入，但系统自动跳转返回失败。请手动点开游戏（插件已注入进程内有效）。"
@@ -1129,9 +1129,9 @@ final class GameInjector: ObservableObject {
                 Thread.sleep(forTimeInterval: 0.5)
                 let launched = AppLauncher.lsOpen(bundleID: bid)
                 let sbsCode = AppLauncher.sbsLaunch(bundleID: bid)
-                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map(String.init) ?? "nil")")
+                detail.append("跳转：open=\(launched ? 1 : 0)，sbs=\(sbsCode.map { String($0) } ?? "nil")")
                 let runningNow = ProcessUtil.pidsOfApp(at: bundleURL)
-                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map(String.init).joined(separator: ","))")")
+                detail.append("当前目标进程：\(runningNow.isEmpty ? "未在运行" : "运行中 pid=\(runningNow.map { String($0) }.joined(separator: ","))")")
                 let msg = (launched || sbsCode == 0)
                     ? "插件已加载，正在打开游戏。退出后插件自动移除。"
                     : "插件已注入，但系统自动拉起返回失败。请手动点开游戏确认插件是否生效。"
@@ -2980,7 +2980,7 @@ struct StashView: View {
             }
             // 文件：仅插件扩展名，且不在插件 bundle 内部
             guard StashManager.pluginFileExtensions.contains(ext) else { continue }
-            let ancestors = item.relPath.split(separator: "/").dropLast().map(String.init)
+            let ancestors = item.relPath.split(separator: "/").dropLast().map { String($0) }
             guard !ancestors.contains(where: {
                 StashManager.pluginBundleExtensions.contains((($0 as NSString).pathExtension.lowercased()))
             }) else { continue }
