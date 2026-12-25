@@ -26,6 +26,9 @@ struct CmdInject: ParsableCommand {
     @Flag(name: [.customLong("weak")], help: "Use weak reference.")
     var weakReference: Bool = false
 
+    @Flag(name: [.customLong("static")], help: "Use static (on-disk, insert_dylib) injection instead of the default dynamic (opainject) injection.")
+    var staticInjection: Bool = false
+
     func run() throws {
         guard let app = LSApplicationProxy(forIdentifier: bundleIdentifier),
               let appID = app.applicationIdentifier(),
@@ -52,6 +55,8 @@ struct CmdInject: ParsableCommand {
         }
         injector.useWeakReference = weakReference
         injector.injectStrategy = fastInjection ? .fast : .lexicographic
+        // 注入方式：CLI 进程独立读取 UserDefaults，这里显式写入本次进程的选择
+        InjectorV3.selectedInjectionMode = staticInjection ? .static : .dynamic
         // 该子命令的语义就是"持久注入"：必须把插件登记到
         // PersistentPlugins/<bid>/，否则 ejectAll(shouldDesist:) 无从清理，
         // 且 App.hasPersistedAssets 永远为 false。

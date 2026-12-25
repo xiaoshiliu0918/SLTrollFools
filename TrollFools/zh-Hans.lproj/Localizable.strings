@@ -318,3 +318,8 @@
 "TempInjectCLIStartFailed" = "看门狗进程启动失败。已注入的插件会在下次打开本工具时自动还原。";
 "Missing bundled component: %@" = "缺少组件：%@。请重新安装完整的 tipa。";
 "Missing bundled resource: %@" = "缺少资源：%@。请重新安装完整的 tipa。";
+"Injection Method" = "注入方式";
+"Dynamic Injection" = "动态注入";
+"Static Injection" = "静态注入";
+"Dynamic: injects into the running app with opainject (task_for_pid + remote dlopen). Takes effect for the current run only; the app binary is left untouched." = "动态：用 opainject 注入运行中的目标 App（task_for_pid + 远程 dlopen）。仅对本次运行生效，不改动 App 本体；退出后需重新注入。";
+"Static: patches the app on disk with insert_dylib and re-signs it. The plug-in stays loaded after relaunch until ejected." = "静态：用 insert_dylib 改写 App 磁盘文件并重新签名。重启后仍保持生效，直到推出插件。";

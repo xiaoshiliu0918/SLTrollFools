@@ -122,6 +122,8 @@
 		<string>kTCCServiceSystemPolicyDocumentsFolder</string>
 		<string>kTCCServiceSystemPolicyDownloadsFolder</string>
 	</array>
+	<key>com.apple.private.thread-set-state</key>
+	<true/>
 	<key>com.apple.private.vfs.allow-low-space-writes</key>
 	<true/>
 	<key>com.apple.private.vfs.open-by-id</key>
@@ -163,6 +165,10 @@
 	<true/>
 	<key>com.apple.springboard.openurlswhenlocked</key>
 	<true/>
+	<key>com.apple.system-task-ports</key>
+	<true/>
+	<key>com.apple.system-task-ports.control</key>
+	<true/>
 	<key>com.apple.usernotification.notificationregistrarproxy</key>
 	<true/>
 	<key>com.apple.usernotification.notificationschedulerproxy</key>
@@ -173,6 +179,8 @@
 	<true/>
 	<key>file-read-data</key>
 	<true/>
+	<key>get-task-allow</key>
+	<true/>
 	<key>inter-app-audio</key>
 	<true/>
 	<key>keychain-access-groups</key>
@@ -181,6 +189,8 @@
 		<string>GXZ23M5TP2.wiki.qaq.TrollFools</string>
 	</array>
 	<key>platform-application</key>
+	<true/>
+	<key>task_for_pid-allow</key>
 	<true/>
 	<key>uicache.app-data-container-required</key>
 	<true/>

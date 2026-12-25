@@ -78,6 +78,7 @@
 		CC1548D52C4A744300A4173E /* FailureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1548D42C4A744300A4173E /* FailureView.swift */; };
 		CC1548DB2C4A7C7000A4173E /* Execute.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1548DA2C4A7C7000A4173E /* Execute.swift */; };
 		CC1548DD2C4A8DC500A4173E /* insert_dylib in Resources */ = {isa = PBXBuildFile; fileRef = CC1548DC2C4A8DC500A4173E /* insert_dylib */; };
+		5B0A1B022F0A1000A1B2C3D4 /* opainject in Resources */ = {isa = PBXBuildFile; fileRef = 5B0A1B012F0A1000A1B2C3D4 /* opainject */; };
 		CC1548E12C4A963500A4173E /* cp in Resources */ = {isa = PBXBuildFile; fileRef = CC1548E02C4A963500A4173E /* cp */; };
 		CC1548E62C4A974E00A4173E /* libintl.8.dylib in Resources */ = {isa = PBXBuildFile; fileRef = CC1548E22C4A974400A4173E /* libintl.8.dylib */; };
 		CC1548E72C4A974E00A4173E /* libiosexec.1.dylib in Resources */ = {isa = PBXBuildFile; fileRef = CC1548E32C4A974400A4173E /* libiosexec.1.dylib */; };
@@ -186,6 +187,7 @@
 		CC1548D42C4A744300A4173E /* FailureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureView.swift; sourceTree = "<group>"; };
 		CC1548DA2C4A7C7000A4173E /* Execute.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Execute.swift; sourceTree = "<group>"; };
 		CC1548DC2C4A8DC500A4173E /* insert_dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; path = insert_dylib; sourceTree = "<group>"; };
+		5B0A1B012F0A1000A1B2C3D4 /* opainject */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; path = opainject; sourceTree = "<group>"; };
 		CC1548E02C4A963500A4173E /* cp */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; path = cp; sourceTree = "<group>"; };
 		CC1548E22C4A974400A4173E /* libintl.8.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = libintl.8.dylib; sourceTree = "<group>"; };
 		CC1548E32C4A974400A4173E /* libiosexec.1.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = libiosexec.1.dylib; sourceTree = "<group>"; };
@@ -358,6 +360,7 @@
 				CC1549012C4B62E300A4173E /* cp-15 */,
 				CC1548CF2C4A6B8200A4173E /* ct_bypass */,
 				CC1548DC2C4A8DC500A4173E /* insert_dylib */,
+				5B0A1B012F0A1000A1B2C3D4 /* opainject */,
 				CC5E54BC2C4E12F900FDE4A8 /* install_name_tool */,
 				CCC564E82C4BE8320097C300 /* ldid */,
 				CCFC78632C4E853D008EB25D /* mkdir */,
@@ -589,6 +592,7 @@
 				CC0E80FB2C54F84000B137B4 /* mv-15 in Resources */,
 				CC1549002C4AB43600A4173E /* rm in Resources */,
 				CC1548DD2C4A8DC500A4173E /* insert_dylib in Resources */,
+				5B0A1B022F0A1000A1B2C3D4 /* opainject in Resources */,
 				61C7D54A2D82D8E40064D626 /* InfoPlist.strings in Resources */,
 				CC5E54BE2C4E12F900FDE4A8 /* install_name_tool in Resources */,
 				CCC564EB2C4BE8320097C300 /* ldid in Resources */,

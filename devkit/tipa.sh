@@ -14,6 +14,11 @@ if [ -f $THEOS_STAGING_DIR$THEOS_PACKAGE_INSTALL_PREFIX/usr/local/bin/trollfools
 	chmod 0755 $THEOS_STAGING_DIR/Payload/TrollFools.app/trollfoolscli
 fi
 
+# Dynamic injection: the bundled opainject must stay executable after packaging
+if [ -f $THEOS_STAGING_DIR/Payload/TrollFools.app/opainject ]; then
+	chmod 0755 $THEOS_STAGING_DIR/Payload/TrollFools.app/opainject
+fi
+
 cd $THEOS_STAGING_DIR
 # 7z a -tzip 石榴动态注入.tipa Payload
 zip -qr 石榴动态注入.tipa Payload

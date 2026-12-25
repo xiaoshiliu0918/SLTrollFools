@@ -1053,6 +1053,7 @@ final class GameInjector: ObservableObject {
 
     private func finish(alertOnly message: String) {
         DispatchQueue.main.async {
+            Haptics.notify(.error)
             self.isWorking = false
             self.statusText = ""
             ImportEngine.shared.notice = TempAlertItem(title: "提示", message: message)
@@ -1061,6 +1062,7 @@ final class GameInjector: ObservableObject {
 
     private func finish(success message: String) {
         DispatchQueue.main.async {
+            Haptics.notify(.success)
             self.isWorking = false
             self.statusText = ""
             ImportEngine.shared.notice = TempAlertItem(title: "完成", message: message)
@@ -1567,58 +1569,392 @@ private struct LiquidTabBar: View {
     }
 }
 
-// MARK: - Home View (底部三栏：应用 / 注入 / 暂存箱)
+// MARK: - N2 · 原生 · 精致（NativeTheme / Haptics / 小组件）
+//
+// 本轮界面改版：全部回到系统原生组件——
+//   · 系统 TabView + 每个 Tab 自带 NavigationView（大标题）
+//   · List + InsetGroupedListStyle 分组内嵌列表（系统白卡 / 分隔线 / footer）
+//   · 系统语义色（systemGroupedBackground / label / separator / systemIndigo…），深浅色自动适配
+//   · 强调色走 Assets 的 AccentColor（靛蓝 #5856D6 / 深色 #7D7AFF）
+//   · 「动态 / 静态」= 设置风打勾单选列表；插件多选 = 右侧 ✓ 附件
+// 旧的柔光玻璃组件（LiquidGlassCard / LiquidTabBar / LiquidGlassBackground）不再被引用，仅留代码不删。
+
+/// 全站统一的视觉常量：颜色全部取系统语义色（动态色，深浅色自动适配）。
+enum NativeTheme {
+    /// 强调色 = Assets 里的 AccentColor（indigo）。
+    static let tint = Color("AccentColor")
+
+    static let groupedBackground = Color(UIColor.systemGroupedBackground)
+    static let cardBackground = Color(UIColor.secondarySystemGroupedBackground)
+    static let tertiaryFill = Color(UIColor.tertiarySystemFill)
+    static let tertiaryLabel = Color(UIColor.tertiaryLabel)
+
+    // 图标块（LeadTile）底色
+    static let indigo = Color(UIColor.systemIndigo)
+    static let teal = Color(UIColor.systemTeal)
+    static let orange = Color(UIColor.systemOrange)
+    static let green = Color(UIColor.systemGreen)
+    static let red = Color(UIColor.systemRed)
+    static let gray = Color(UIColor.systemGray)
+}
+
+// MARK: - Haptics（触感反馈）
+
+/// 全站统一的轻量触感反馈。
+///
+/// - 选择类（切 Tab、选目标 App、勾选插件、切换注入方式、开关、编辑…）→ `UISelectionFeedbackGenerator`
+///   （系统最轻的一档，类似滚轮滚过一格的「咔」）
+/// - 按钮类（更换、同步、新建、删除…）→ `UIImpactFeedbackGenerator(style: .light)`
+/// - 主操作（注入并启动、立即还原）→ `UIImpactFeedbackGenerator(style: .medium)`
+/// - 结果类（注入成功 / 失败、还原成功 / 失败）→ `UINotificationFeedbackGenerator`
+///
+/// 生成器都是复用的单例并提前 `prepare()`：每次 new 一个会重新唤醒 Taptic Engine，
+/// 首次触发会有几十毫秒延迟、手感发空。可在「高级选项 → 触感反馈」里整体关闭。
+enum Haptics {
+    static let enabledKey = "HapticsEnabled"
+
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+    private static let lightGenerator = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumGenerator = UIImpactFeedbackGenerator(style: .medium)
+    private static let notificationGenerator = UINotificationFeedbackGenerator()
+
+    static var isEnabled: Bool {
+        if UserDefaults.standard.object(forKey: enabledKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: enabledKey)
+    }
+
+    /// 选择某一个选项 / 切换开关 / 切换分段——最轻的「咔」一下。
+    static func selection() {
+        guard isEnabled else { return }
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
+    }
+
+    /// 轻触按钮 / 打开弹层 / 开关类。
+    static func light() {
+        guard isEnabled else { return }
+        lightGenerator.impactOccurred()
+        lightGenerator.prepare()
+    }
+
+    /// 主操作（注入并启动、立即还原等）。
+    static func medium() {
+        guard isEnabled else { return }
+        mediumGenerator.impactOccurred()
+        mediumGenerator.prepare()
+    }
+
+    /// 结果提示：成功 / 警告 / 失败。
+    static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        guard isEnabled else { return }
+        notificationGenerator.notificationOccurred(type)
+        notificationGenerator.prepare()
+    }
+
+    /// 预热所有生成器（进入页面时调用一次，之后触发零延迟）。
+    static func prepare() {
+        guard isEnabled else { return }
+        selectionGenerator.prepare()
+        lightGenerator.prepare()
+        mediumGenerator.prepare()
+        notificationGenerator.prepare()
+    }
+}
+
+// MARK: - 注入方式（展示文案 / 图标）
+
+extension InjectorV3.InjectionMode {
+    var nativeTitle: String {
+        switch self {
+        case .dynamic: return "动态注入"
+        case .static: return "静态注入"
+        }
+    }
+
+    var nativeSubtitle: String {
+        switch self {
+        case .dynamic: return "opainject · 仅本次运行有效 · 不改 App 本体"
+        case .static: return "insert_dylib · 写入磁盘 · 重启后仍生效"
+        }
+    }
+
+    /// 当前选中项下方的解释文字（随选择变化）。
+    var nativeFooter: String {
+        switch self {
+        case .dynamic:
+            return "动态：用 opainject 注入运行中的 App（task_for_pid + 远程 dlopen）。仅本次运行有效，不改 App 本体。"
+        case .static:
+            return "静态：用 insert_dylib 改写 App 磁盘文件并签名，重启后仍保持生效，直到推出插件。"
+        }
+    }
+
+    var nativeSymbol: String {
+        switch self {
+        case .dynamic: return "bolt.fill"
+        case .static: return "pin.fill"
+        }
+    }
+
+    var nativeTileColor: Color {
+        switch self {
+        case .dynamic: return NativeTheme.indigo
+        case .static: return NativeTheme.teal
+        }
+    }
+}
+
+// MARK: - N2 原生小组件
+
+/// 设置风格的彩色圆角图标块（30×30，圆角 7.5）。
+struct LeadTile: View {
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(.white)
+            .frame(width: 30, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(color)
+            )
+    }
+}
+
+/// 胶囊型 tinted 按钮（「更换」「同步」「立即还原」这类行内小操作）。
+struct TintedCapsuleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(NativeTheme.tint)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                Capsule().fill(NativeTheme.tint.opacity(configuration.isPressed ? 0.24 : 0.12))
+            )
+    }
+}
+
+/// 行尾小徽标（「已注入」）。
+struct SoftBadge: View {
+    let text: String
+    var tint: Color = NativeTheme.tint
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundColor(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint.opacity(0.12))
+            )
+    }
+}
+
+/// 行尾打勾（原生单选 / 多选 accessory；未选中时占位但透明，保持行宽稳定）。
+struct CheckAccessory: View {
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(NativeTheme.tint)
+            .opacity(on ? 1 : 0)
+    }
+}
+
+/// 分组列表的脚注文字（13pt 次级灰，多行自适应）。
+struct FootnoteText: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 原生风格搜索框：灰底圆角 10、高 36、放大镜 + 清除按钮。
+struct NativeSearchBar: View {
+    @Binding var text: String
+    var placeholder: String = "搜索"
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(.secondary)
+            TextField(placeholder, text: $text)
+                .font(.system(size: 17))
+                .accentColor(NativeTheme.tint)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    Haptics.selection()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(NativeTheme.tertiaryLabel)
+                }
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(NativeTheme.tertiaryFill)
+        )
+    }
+}
+
+/// 插件分组（注入页 / 暂存箱共用）。
+struct PluginGroup: Identifiable {
+    let category: String
+    let items: [StashManager.DeepItem]
+
+    var id: String { category }
+}
+
+/// 文件体积文本（目录或读不到时返回 nil，避免为了显示大小递归枚举 framework）。
+func nativeSizeText(of url: URL) -> String? {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+          !isDirectory.boolValue
+    else { return nil }
+    let bytes = StashManager.fileSize(of: url)
+    guard bytes >= 0 else { return nil }
+    return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+}
+
+/// 插件行副标题：`DYLIB · 1.2 MB`。
+func pluginSubtitle(for url: URL) -> String {
+    let ext = url.pathExtension.uppercased()
+    if let size = nativeSizeText(of: url) {
+        return ext.isEmpty ? size : "\(ext) · \(size)"
+    }
+    return ext
+}
+
+// MARK: - 新建分类 Sheet（原生）
+
+struct NativeCreateCategorySheet: View {
+    @Binding var name: String
+    let canCreate: Bool
+    let onCreate: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section(
+                    header: Text("新建分类"),
+                    footer: FootnoteText("分类文件夹会创建在「插件导入」目录下，暂存箱同步出现。之后把对应 dylib 拖进该文件夹即可自动归类。")
+                ) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                            .foregroundColor(.secondary)
+                        TextField("分类名称（如：王者荣耀）", text: $name)
+                            .font(.system(size: 17))
+                            .accentColor(NativeTheme.tint)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                        if !name.isEmpty {
+                            Button {
+                                name = ""
+                                Haptics.selection()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(NativeTheme.tertiaryLabel)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        guard canCreate else { return }
+                        Haptics.notify(.success)
+                        onCreate()
+                    } label: {
+                        Text("创建分类文件夹")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!canCreate)
+                }
+            }
+            .listStyle(InsetGroupedListStyle())
+            .navigationTitle("新建分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        Haptics.light()
+                        onCancel()
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+}
+
+// MARK: - Home View（系统 TabView：应用 / 注入 / 暂存箱）
 
 struct TempHomeView: View {
 
-    @StateObject private var injector = GameInjector.shared
     @ObservedObject private var engine = ImportEngine.shared
     @State private var selectedTab = 0
 
-    /// 切栏触感。`UISelectionFeedbackGenerator` 是最轻的一档（系统 Haptic Touch
-    /// 里"选择器滚过一格"那种），比 `UIImpactFeedbackGenerator` 的 .light 还轻，
-    /// 连点三栏也不会觉得吵。
-    ///
-    /// 生成器要复用同一个实例：每次 new 一个会重新走 Taptic Engine 的唤醒流程，
-    /// 首次触发会有几十毫秒延迟，手感发"空"。
-    private let haptic = UISelectionFeedbackGenerator()
-
-    private static let tabs: [(icon: String, title: String)] = [
-        ("square.grid.2x2.fill", "应用"),
-        ("syringe.fill", "注入"),
-        ("shippingbox.fill", "暂存箱")
-    ]
-
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // 分页式 TabView：左右滑动即可切栏，底部圆点由自定义 TabBar 取代。
-            TabView(selection: $selectedTab) {
-                AppTabView()
-                    .tag(0)
-
-                InjectTabView()
-                    .tag(1)
-
-                StashTabView()
-                    .tag(2)
+        // 系统 TabView + 系统 Tab 栏；每个 Tab 各自 NavigationView，拿回原生的
+        // 大标题（large title）与滚动收起效果。不再自己画悬浮胶囊底栏。
+        TabView(selection: $selectedTab) {
+            NavigationView {
+                AppTabView(selectedTab: $selectedTab)
             }
-            .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
+            .navigationViewStyle(StackNavigationViewStyle())
+            .tabItem {
+                Label("应用", systemImage: "square.grid.2x2.fill")
+            }
+            .tag(0)
 
-            LiquidTabBar(selection: $selectedTab, items: Self.tabs)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+            NavigationView {
+                InjectTabView(selectedTab: $selectedTab)
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+            .tabItem {
+                Label("注入", systemImage: "syringe.fill")
+            }
+            .tag(1)
+
+            NavigationView {
+                StashView()
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+            .tabItem {
+                Label("暂存箱", systemImage: "shippingbox.fill")
+            }
+            .tag(2)
         }
-        .accentColor(.blue)
+        .accentColor(NativeTheme.tint)
         .onChange(of: selectedTab) { _ in
-            // 点击与滑动都会走到这里 —— 两种切换方式的手感因此一致。
-            haptic.selectionChanged()
-            // 立刻预热门下一次触发，连续切换时不会掉帧。
-            haptic.prepare()
+            // 点 Tab 栏或左右滑动……不，系统 Tab 栏只有点击；无论哪种入口都走这里，给一次最轻的「咔」。
+            Haptics.selection()
         }
         .onAppear {
-            haptic.prepare()
-            // cleanupOrphans may synchronously run a full restore via the
-            // CLI; keep it off the main thread to avoid blocking the UI.
+            Haptics.prepare()
+            // cleanupOrphans 可能同步走一次完整还原；放到后台，别卡首屏。
             DispatchQueue.global(qos: .utility).async {
                 TempInjectManager.shared.cleanupOrphans()
             }
@@ -1638,22 +1974,17 @@ struct TempHomeView: View {
 
     struct AppTabView: View {
 
+        @Binding var selectedTab: Int
+
         @StateObject private var appList = AppListModel()
         @StateObject private var targetSelection = TargetSelection.shared
         @StateObject private var favorites = FavoriteApps.shared
         @State private var searchText = ""
+        @State private var isSettingsPresented = false
 
-        private var filteredApps: [App] {
-            let apps = appList.activeScopeApps.values.flatMap { $0 }
-            let filtered = searchText.isEmpty
-                ? apps
-                : apps.filter {
-                    $0.name.localizedCaseInsensitiveContains(searchText)
-                        || $0.bid.localizedCaseInsensitiveContains(searchText)
-                }
-            // 收藏的排最前，其余按名称稳定排序
-            // （Dictionary.values 顺序不稳定，且 Swift sort 非稳定，必须给出确定性的平局规则）
-            return filtered.sorted { a, b in
+        /// 收藏置顶，其余按名称稳定排序（Dictionary.values 顺序不稳定，必须有确定性平局规则）。
+        private var allApps: [App] {
+            appList.activeScopeApps.values.flatMap { $0 }.sorted { a, b in
                 let aFav = favorites.isFavorite(a.bid)
                 let bFav = favorites.isFavorite(b.bid)
                 if aFav != bFav { return aFav }
@@ -1661,132 +1992,176 @@ struct TempHomeView: View {
             }
         }
 
-        var body: some View {
-            // 不再套 NavigationView：分页 TabView 里三页各自持有导航栏时，
-            // 三个 navigationTitle 会同时生效叠在左上角，而且每页的
-            // UIScrollView 会把分页左右滑动的手势吃掉。改成纯内容视图，
-            // 由页面自己排布，标题也不再需要。
-            VStack(spacing: 0) {
-                        // 搜索栏（始终显示，不受列表状态影响）
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundColor(.secondary)
-                            TextField("搜索 App 名称或 bundle id", text: $searchText)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                            if !searchText.isEmpty {
-                                Button {
-                                    searchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .liquidGlass(cornerRadius: 14)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-
-                        ScrollView {
-                            if filteredApps.isEmpty {
-                                // 空态：区分「搜索无结果」和「确实没有可注入 App」
-                                VStack(spacing: 8) {
-                                    if !searchText.isEmpty {
-                                        Image(systemName: "magnifyingglass")
-                                            .font(.system(size: 28))
-                                            .foregroundColor(.secondary.opacity(0.6))
-                                        Text("没有找到「\(searchText)」相关的 App")
-                                            .font(.body)
-                                            .foregroundColor(.secondary)
-                                        Text("换个关键词试试，或点搜索框右侧 ✕ 清空搜索。")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .multilineTextAlignment(.center)
-                                            .padding(.horizontal, 40)
-                                    } else {
-                                        Text("没有可注入的 App")
-                                            .font(.body)
-                                            .foregroundColor(.secondary)
-                                        Text("请确认 App 已安装，且为可注入类型（App Store / 巨魔商店应用）。")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .multilineTextAlignment(.center)
-                                            .padding(.horizontal, 40)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 80)
-                            } else {
-                                LazyVStack(spacing: 9) {
-                                    ForEach(filteredApps, id: \.bid) { app in
-                                        let isSelected = targetSelection.selectedApp?.bid == app.bid
-                                        let isFav = favorites.isFavorite(app.bid)
-                                        HStack(spacing: 12) {
-                                            // 点主体选为目标应用
-                                            Button {
-                                                targetSelection.selectedApp = app
-                                            } label: {
-                                                HStack(spacing: 12) {
-                                                    Image(uiImage: app.icon ?? UIImage())
-                                                        .resizable()
-                                                        .frame(width: 40, height: 40)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        HStack(spacing: 4) {
-                                                            Text(app.name)
-                                                                .font(.body)
-                                                                .fontWeight(.medium)
-                                                                .foregroundColor(.primary)
-                                                                .lineLimit(1)
-                                                            if isFav {
-                                                                Image(systemName: "star.fill")
-                                                                    .font(.system(size: 12))
-                                                                    .foregroundColor(.yellow)
-                                                            }
-                                                        }
-                                                        Text(app.bid)
-                                                            .font(.caption)
-                                                            .foregroundColor(.secondary)
-                                                            .lineLimit(1)
-                                                    }
-                                                    Spacer()
-                                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                        .font(.system(size: 22))
-                                                        .foregroundColor(isSelected ? .blue : .secondary.opacity(0.4))
-                                                }
-                                                .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(PlainButtonStyle())
-
-                                            // 收藏/取消收藏星标按钮
-                                            Button {
-                                                favorites.toggle(app.bid)
-                                            } label: {
-                                                Image(systemName: isFav ? "star.fill" : "star")
-                                                    .font(.system(size: 20))
-                                                    .foregroundColor(isFav ? .yellow : .secondary.opacity(0.45))
-                                            }
-                                            .buttonStyle(PlainButtonStyle())
-                                        }
-                                        .padding(14)
-                                        .liquidGlass()
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 12)
-                                // 自定义 TabBar 悬浮在内容之上，底部留出它的高度，
-                                // 否则最后一张卡会被压住（系统 TabBar 原本会自动 inset）
-                                .padding(.bottom, 92)
-                            }
-                        }
+        private var searchedApps: [App] {
+            guard !searchText.isEmpty else { return allApps }
+            return allApps.filter {
+                $0.name.localizedCaseInsensitiveContains(searchText)
+                    || $0.bid.localizedCaseInsensitiveContains(searchText)
             }
-            // 壁纸走 background 而不是放进 ZStack：
-            // 它内部带 ignoresSafeArea，作为子视图会把整个 VStack 撑到全屏，
-            // 页面内容于是从状态栏底下起排。
-            .background(LiquidGlassBackground())
+        }
+
+        private var injectedCount: Int {
+            allApps.filter { $0.isInjected || $0.hasPersistedAssets }.count
+        }
+
+        var body: some View {
+            VStack(spacing: 0) {
+                NativeSearchBar(text: $searchText, placeholder: "搜索 App")
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+
+                List {
+                    if searchedApps.isEmpty {
+                        emptyRow
+                    } else if searchText.isEmpty {
+                        let favs = allApps.filter { favorites.isFavorite($0.bid) }
+                        let rest = allApps.filter { !favorites.isFavorite($0.bid) }
+                        if !favs.isEmpty {
+                            Section(header: Text("收藏")) {
+                                ForEach(favs, id: \.bid) { app in
+                                    appRow(app)
+                                }
+                            }
+                        }
+                        Section(
+                            header: Text(favs.isEmpty ? "全部应用" : "其他应用"),
+                            footer: FootnoteText("共 \(allApps.count) 个 App，已注入 \(injectedCount) 个。点选目标 App 后到「注入」页操作；长按可收藏置顶。")
+                        ) {
+                            ForEach(rest, id: \.bid) { app in
+                                appRow(app)
+                            }
+                        }
+                    } else {
+                        Section(
+                            header: Text("搜索结果"),
+                            footer: FootnoteText("找到 \(searchedApps.count) 个 App")
+                        ) {
+                            ForEach(searchedApps, id: \.bid) { app in
+                                appRow(app)
+                            }
+                        }
+                    }
+                }
+                .listStyle(InsetGroupedListStyle())
+            }
+            .navigationTitle("应用")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        Haptics.light()
+                        isSettingsPresented = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("高级选项")
+                }
+            }
+            .sheet(isPresented: $isSettingsPresented) {
+                SettingsView(bid: targetSelection.selectedApp?.bid ?? "", appName: targetSelection.selectedApp?.name)
+            }
+            .onAppear {
+                appList.reload()
+                Haptics.prepare()
+            }
+            .onChange(of: selectedTab) { tab in
+                // 回到应用页时刷新一次「已注入」状态
+                if tab == 0 { appList.reload() }
+            }
+        }
+
+        // MARK: 空态
+
+        @ViewBuilder
+        private var emptyRow: some View {
+            VStack(spacing: 6) {
+                if !searchText.isEmpty {
+                    Text("没有找到「\(searchText)」相关的 App")
+                        .font(.system(size: 17))
+                        .foregroundColor(.secondary)
+                    Text("换个关键词试试，或点搜索框右侧 ✕ 清空搜索。")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text("没有可注入的 App")
+                        .font(.system(size: 17))
+                        .foregroundColor(.secondary)
+                    Text("请确认 App 已安装，且为可注入类型（App Store / 巨魔商店应用）。")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .listRowBackground(Color.clear)
+        }
+
+        // MARK: 行
+
+        private func appRow(_ app: App) -> some View {
+            let isSelected = targetSelection.selectedApp?.bid == app.bid
+            let isFav = favorites.isFavorite(app.bid)
+            let injected = app.isInjected || app.hasPersistedAssets
+
+            return Button {
+                targetSelection.selectedApp = app
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(uiImage: app.icon ?? UIImage())
+                        .resizable()
+                        .frame(width: 31, height: 31)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(app.name)
+                                .font(.system(size: 17))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            if isFav {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.yellow)
+                            }
+                        }
+                        Text(app.bid)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if injected {
+                        SoftBadge(text: "已注入")
+                    }
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundColor(NativeTheme.tint)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .contextMenu {
+                Button {
+                    favorites.toggle(app.bid)
+                    Haptics.selection()
+                } label: {
+                    Label(isFav ? "取消收藏" : "收藏置顶", systemImage: isFav ? "star.slash" : "star")
+                }
+                Button {
+                    targetSelection.selectedApp = app
+                    Haptics.selection()
+                    selectedTab = 1
+                } label: {
+                    Label("选为目标并去注入", systemImage: "syringe")
+                }
+            }
         }
     }
 
@@ -1794,315 +2169,313 @@ struct TempHomeView: View {
 
     struct InjectTabView: View {
 
+        @Binding var selectedTab: Int
+
         @StateObject private var injector = GameInjector.shared
         @StateObject private var targetSelection = TargetSelection.shared
         @ObservedObject private var engine = ImportEngine.shared
         @State private var plugins: [URL] = []
-        @State private var groups: [(category: String, items: [StashManager.DeepItem])] = []
-        @State private var collapsed: Set<String> = []
+        @State private var groups: [PluginGroup] = []
         @State private var selected: Set<String> = []
         @State private var pendingSessions: [TempInjectManager.PendingSession] = []
+        /// 全局注入方式：dynamic（opainject 动态注入）/ static（原版静态注入），与设置页共用同一个键
+        @AppStorage(InjectorV3.injectionModeDefaultsKey) private var injectionModeRaw: String = InjectorV3.InjectionMode.dynamic.rawValue
+
+        private var injectionMode: InjectorV3.InjectionMode {
+            InjectorV3.InjectionMode(rawValue: injectionModeRaw) ?? .dynamic
+        }
 
         var body: some View {
-            // 同「应用」页：去掉 NavigationView，避免多页导航栏叠加与分页手势冲突
-            ScrollView {
-                        VStack(spacing: 0) {
-                            // 已选目标应用
-                            GlassSectionTitle(text: "目标应用")
-
-                            if let app = targetSelection.selectedApp {
-                                HStack(spacing: 12) {
-                                    Image(uiImage: app.icon ?? UIImage())
-                                        .resizable()
-                                        .frame(width: 44, height: 44)
-                                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(app.name)
-                                            .font(.body)
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Text(app.bid)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "checkmark.seal.fill")
-                                        .foregroundColor(.blue)
-                                }
-                                .padding(16)
-                                .liquidGlass()
-                            } else {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "square.grid.2x2")
-                                        .font(.system(size: 20))
-                                        .foregroundColor(.secondary)
-                                    Text("尚未选择目标应用，请先到「应用」页选择")
-                                        .font(.body)
-                                        .foregroundColor(.secondary)
-                                    Spacer()
-                                }
-                                .padding(16)
-                                .liquidGlass()
-                            }
-
-                            // 待还原会话：自动重试有上限，超过上限后给一个手动入口
-                            if !pendingSessions.isEmpty {
-                                GlassSectionTitle(text: "待还原的临时注入")
-
-                                VStack(spacing: 9) {
-                                    ForEach(pendingSessions, id: \.bid) { session in
-                                        HStack(spacing: 12) {
-                                            Image(systemName: "exclamationmark.triangle.fill")
-                                                .foregroundColor(.orange)
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                Text(session.appName)
-                                                    .font(.subheadline)
-                                                    .fontWeight(.medium)
-                                                    .foregroundColor(.primary)
-                                                    .lineLimit(1)
-                                                Text(session.attempts >= 3
-                                                     ? "自动还原已暂停（连续失败 \(session.attempts) 次）"
-                                                     : "上次未完成还原（已尝试 \(session.attempts) 次）")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
-                                            }
-                                            Spacer()
-                                            Button("立即还原") {
-                                                restoreSession(session.bid)
-                                            }
-                                            .font(.footnote)
-                                            .foregroundColor(.blue)
-                                        }
-                                        .padding(16)
-                                        .liquidGlass()
-                                    }
-                                }
-                            }
-
-                            // 选择插件
-                            HStack(alignment: .bottom) {
-                                GlassSectionTitle(text: "选择要注入的插件（可多选）")
-                                Spacer()
-                                if !plugins.isEmpty {
-                                    Button(selected.count == plugins.count ? "清空" : "全选") {
-                                        if selected.count == plugins.count {
-                                            selected.removeAll()
-                                        } else {
-                                            selected = Set(plugins.map { $0.absoluteString })
-                                        }
-                                    }
-                                    .font(.footnote)
-                                    .foregroundColor(.blue)
-                                    .padding(.bottom, 8)
-                                    .padding(.trailing, 10)
-                                }
-                            }
-
-                            if plugins.isEmpty {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "shippingbox")
-                                        .font(.system(size: 20))
-                                        .foregroundColor(.secondary)
-                                    Text("暂存箱暂无插件，请先到「暂存箱」页导入")
-                                        .font(.body)
-                                        .foregroundColor(.secondary)
-                                    Spacer()
-                                }
-                                .padding(16)
-                                .liquidGlass()
-                            } else {
-                                // 按分类分组展示，与暂存箱一致；点分组标题展开/收起
-                                VStack(spacing: 18) {
-                                    ForEach(groups, id: \.category) { group in
-                                        VStack(spacing: 9) {
-                                            // 分组标题（可点折叠）
-                                            Button {
-                                                toggleCollapsed(group.category)
-                                            } label: {
-                                                HStack(spacing: 10) {
-                                                    Image(systemName: collapsed.contains(group.category) ? "chevron.right" : "chevron.down")
-                                                        .font(.caption.weight(.semibold))
-                                                        .foregroundColor(.secondary)
-                                                        .frame(width: 14)
-                                                    Image(systemName: "folder.fill")
-                                                        .font(.caption)
-                                                        .foregroundColor(.blue)
-                                                    Text(group.category)
-                                                        .font(.subheadline)
-                                                        .fontWeight(.semibold)
-                                                        .foregroundColor(.primary)
-                                                    Spacer()
-                                                    Text("\(group.items.count) 个")
-                                                        .font(.caption2)
-                                                        .foregroundColor(.secondary)
-                                                }
-                                                .padding(.horizontal, 4)
-                                                .padding(.vertical, 2)
-                                                .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(PlainButtonStyle())
-
-                                            if !collapsed.contains(group.category) {
-                                                ForEach(group.items, id: \.relPath) { item in
-                                                    let url = item.url
-                                                    let isSelected = selected.contains(url.absoluteString)
-                                                    Button {
-                                                        if isSelected {
-                                                            selected.remove(url.absoluteString)
-                                                        } else {
-                                                            selected.insert(url.absoluteString)
-                                                        }
-                                                    } label: {
-                                                        HStack(spacing: 12) {
-                                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                                .font(.system(size: 22))
-                                                                .foregroundColor(isSelected ? .blue : .secondary.opacity(0.5))
-                                                            Image(systemName: "shippingbox.fill")
-                                                                .font(.system(size: 16))
-                                                                .foregroundColor(.blue)
-                                                            VStack(alignment: .leading, spacing: 2) {
-                                                                Text(url.lastPathComponent)
-                                                                    .font(.body)
-                                                                    .fontWeight(.medium)
-                                                                    .foregroundColor(.primary)
-                                                                    .lineLimit(1)
-                                                                Text(url.pathExtension.uppercased())
-                                                                    .font(.caption2)
-                                                                    .foregroundColor(.secondary)
-                                                            }
-                                                            Spacer()
-                                                        }
-                                                        .padding(14)
-                                                    }
-                                                    .buttonStyle(PlainButtonStyle())
-                                                    .liquidGlass()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 注入按钮
-                            Button {
-                                startInjection()
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    if injector.isWorking {
-                                        ProgressView()
-                                            .padding(.trailing, 8)
-                                    }
-                                    Text(injectButtonTitle)
-                                        .font(.body)
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(.white)
-                                    Spacer()
-                                }
-                                .padding(.vertical, 16)
-                                .background(
-                                    // 主按钮：渐层蓝 + 顶棱白 + 底边暗 + 蓝色外发光。
-                                    // 纯色块在磨砂列表里会显得很平，加这三层才有"按下去"的体积。
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .fill(
-                                                canInject
-                                                    ? LinearGradient(
-                                                        colors: [
-                                                            Color(red: 0.24, green: 0.55, blue: 1.00),
-                                                            Color(red: 0.10, green: 0.37, blue: 0.88)
-                                                        ],
-                                                        startPoint: .topLeading,
-                                                        endPoint: .bottomTrailing
-                                                      )
-                                                    : LinearGradient(
-                                                        colors: [Color(.systemFill), Color(.systemFill)],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                      )
-                                            )
-
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .strokeBorder(
-                                                LinearGradient(
-                                                    colors: [
-                                                        Color.white.opacity(canInject ? 0.55 : 0.10),
-                                                        Color.white.opacity(canInject ? 0.05 : 0.02)
-                                                    ],
-                                                    startPoint: .top,
-                                                    endPoint: .bottom
-                                                ),
-                                                lineWidth: 1
-                                            )
-
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .strokeBorder(
-                                                Color(red: 0.55, green: 0.75, blue: 1.00)
-                                                    .opacity(canInject ? 0.45 : 0),
-                                                lineWidth: 1
-                                            )
-                                    }
-                                    .shadow(
-                                        color: Color(red: 0.08, green: 0.35, blue: 0.86)
-                                            .opacity(canInject ? 0.45 : 0),
-                                        radius: 13,
-                                        x: 0,
-                                        y: 7
-                                    )
-                                )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                            .disabled(!canInject)
-                            .padding(.top, 20)
-
-                            // 版本号取自 Info.plist，避免界面写死 v1.0 与实际包版本（4.3-253）不一致
-                            Text("石榴动态注入 v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") · 基于 TrollFools")
-                                .font(.caption2)
-                                .foregroundColor(.secondary.opacity(0.7))
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 20)
-                                // 给悬浮 TabBar 让位
-                                .padding(.bottom, 100)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
+            List {
+                targetSection
+                if !pendingSessions.isEmpty {
+                    pendingSection
+                }
+                pluginsSection
+                injectionModeSection
+                actionSection
             }
-                .background(LiquidGlassBackground())
-                .onAppear {
+            .listStyle(InsetGroupedListStyle())
+            .navigationTitle("注入")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if !plugins.isEmpty {
+                        Button(selected.count == plugins.count ? "清空" : "全选") {
+                            toggleSelectAll()
+                        }
+                        .font(.system(size: 17))
+                    }
+                }
+            }
+            .onAppear {
+                reloadPlugins()
+                reloadPending()
+                Haptics.prepare()
+            }
+            .onChange(of: selectedTab) { tab in
+                if tab == 1 {
                     reloadPlugins()
                     reloadPending()
                 }
-                .onChange(of: engine.logRevision) { _ in
-                    // 看门狗起失败 / 还原失败都会写日志，这里顺带刷新待还原列表
-                    reloadPending()
-                }
-        }
-
-        // MARK: - 插件分组
-
-        private static let collapsedKey = "shiliu.injectCollapsed"
-
-        private func loadCollapsed() {
-            let arr = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
-            collapsed = Set(arr)
-        }
-
-        private func toggleCollapsed(_ category: String) {
-            if collapsed.contains(category) {
-                collapsed.remove(category)
-            } else {
-                collapsed.insert(category)
             }
-            UserDefaults.standard.set(Array(collapsed), forKey: Self.collapsedKey)
+            .onChange(of: engine.logRevision) { _ in
+                // 看门狗起失败 / 还原失败 / 注入结果都会写日志，这里顺带刷新待还原列表
+                reloadPending()
+            }
+        }
+
+        // MARK: 目标应用
+
+        @ViewBuilder
+        private var targetSection: some View {
+            Section {
+                if let app = targetSelection.selectedApp {
+                    HStack(spacing: 12) {
+                        Image(uiImage: app.icon ?? UIImage())
+                            .resizable()
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Text(app.bid)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Button("更换") {
+                            Haptics.light()
+                            selectedTab = 0
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle())
+                    }
+                    .padding(.vertical, 2)
+                } else {
+                    Button {
+                        Haptics.light()
+                        selectedTab = 0
+                    } label: {
+                        HStack(spacing: 12) {
+                            LeadTile(symbol: "square.grid.2x2.fill", color: NativeTheme.gray)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("选择目标 App")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(.primary)
+                                Text("尚未选择目标应用，请先到「应用」页选择")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(NativeTheme.tertiaryLabel)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                }
+            }
+        }
+
+        // MARK: 待还原的临时注入
+
+        private var pendingSection: some View {
+            Section {
+                ForEach(pendingSessions, id: \.bid) { session in
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 17))
+                            .foregroundColor(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.appName)
+                                .font(.system(size: 17))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Text(session.attempts >= 3
+                                 ? "自动还原已暂停（连续失败 \(session.attempts) 次）"
+                                 : "上次未完成还原（已尝试 \(session.attempts) 次）")
+                                .font(.system(size: 13))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("立即还原") {
+                            Haptics.medium()
+                            restoreSession(session.bid)
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle())
+                    }
+                }
+            }
+        }
+
+        // MARK: 选择插件
+
+        @ViewBuilder
+        private var pluginsSection: some View {
+            if plugins.isEmpty {
+                Section(
+                    footer: FootnoteText("暂存箱暂无插件：把 dylib / framework / zip / deb 放进「插件导入」文件夹后会自动同步到这里。")
+                ) {
+                    HStack(spacing: 12) {
+                        LeadTile(symbol: "shippingbox.fill", color: NativeTheme.gray)
+                        Text("暂存箱暂无插件")
+                            .font(.system(size: 17))
+                            .foregroundColor(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                ForEach(groups) { group in
+                    Section(
+                        header: HStack(alignment: .firstTextBaseline) {
+                            Text(group.category)
+                            Spacer()
+                            Text("\(group.items.count) 个")
+                                .font(.system(size: 13))
+                        }
+                    ) {
+                        ForEach(group.items, id: \.relPath) { item in
+                            pluginRow(item)
+                        }
+                    }
+                }
+            }
+        }
+
+        private func pluginRow(_ item: StashManager.DeepItem) -> some View {
+            let url = item.url
+            let isOn = selected.contains(url.absoluteString)
+
+            return Button {
+                if isOn {
+                    selected.remove(url.absoluteString)
+                } else {
+                    selected.insert(url.absoluteString)
+                }
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(url.lastPathComponent)
+                            .font(.system(size: 17))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Text(pluginSubtitle(for: url))
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    CheckAccessory(on: isOn)
+                }
+                .contentShape(Rectangle())
+            }
+        }
+
+        // MARK: 注入方式（打勾单选列表）
+
+        private var injectionModeSection: some View {
+            Section(
+                header: HStack(alignment: .firstTextBaseline) {
+                    Text("注入方式")
+                    Spacer()
+                    Text("全局设置")
+                        .font(.system(size: 13))
+                },
+                footer: FootnoteText(injectionMode.nativeFooter)
+            ) {
+                injectionModeRow(.dynamic)
+                injectionModeRow(.static)
+            }
+        }
+
+        private func injectionModeRow(_ mode: InjectorV3.InjectionMode) -> some View {
+            let isOn = injectionMode == mode
+
+            return Button {
+                guard injectionModeRaw != mode.rawValue else { return }
+                injectionModeRaw = mode.rawValue
+                InjectorV3.selectedInjectionMode = mode
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 12) {
+                    LeadTile(symbol: mode.nativeSymbol, color: mode.nativeTileColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mode.nativeTitle)
+                            .font(.system(size: 17, weight: isOn ? .semibold : .regular))
+                            .foregroundColor(.primary)
+                        Text(mode.nativeSubtitle)
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    CheckAccessory(on: isOn)
+                }
+                .contentShape(Rectangle())
+            }
+        }
+
+        // MARK: 主按钮
+
+        private var actionSection: some View {
+            Section(
+                footer: FootnoteText("石榴动态注入 v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") · 基于 TrollFools")
+            ) {
+                Button {
+                    guard canInject else { return }
+                    Haptics.medium()
+                    startInjection()
+                } label: {
+                    HStack(spacing: 8) {
+                        if injector.isWorking {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        }
+                        Text(injectButtonTitle)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(canInject ? .white : Color(UIColor.systemGray))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(canInject ? NativeTheme.tint : Color(UIColor.systemGray5))
+                    )
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(!canInject)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 2, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+        }
+
+        // MARK: - 数据
+
+        private func toggleSelectAll() {
+            if selected.count == plugins.count {
+                selected.removeAll()
+            } else {
+                selected = Set(plugins.map { $0.absoluteString })
+            }
+            Haptics.selection()
         }
 
         /// 刷新插件列表：按分类分组（与暂存箱一致），同时维护全选用的扁平数组。
         private func reloadPlugins() {
-            loadCollapsed()
             let items = StashManager.shared.listPluginItems()
             plugins = items.map { $0.url }
+
+            // 暂存箱里被删掉的插件，从已选集合里一并剔除
+            let valid = Set(plugins.map { $0.absoluteString })
+            selected = selected.intersection(valid)
 
             var byCategory: [String: [StashManager.DeepItem]] = [:]
             for item in items {
@@ -2116,7 +2489,7 @@ struct TempHomeView: View {
                     }
                     return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
                 }
-                .map { (category: $0.key, items: $0.value) }
+                .map { PluginGroup(category: $0.key, items: $0.value) }
         }
 
         /// 刷新“待还原会话”列表（看门狗已死、状态仍在的会话）。
@@ -2127,9 +2500,10 @@ struct TempHomeView: View {
         /// 手动还原一个会话，完成后刷新列表。
         private func restoreSession(_ bid: String) {
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = TempInjectManager.shared.restoreNow(bid: bid)
+                let ok = TempInjectManager.shared.restoreNow(bid: bid)
                 DispatchQueue.main.async {
                     reloadPending()
+                    if ok { Haptics.notify(.success) } else { Haptics.notify(.error) }
                 }
             }
         }
@@ -2167,24 +2541,14 @@ struct TempHomeView: View {
             )
         }
     }
-
-    // MARK: 第三项 · 暂存箱
-
-    struct StashTabView: View {
-
-        var body: some View {
-            StashView()
-        }
-    }
 }
 
-// MARK: - Stash Page (permanent storage)
+// MARK: - 暂存箱（N2 原生分组列表）
 
 struct StashView: View {
 
     @ObservedObject private var engine = ImportEngine.shared
-    @State private var groups: [(category: String, items: [StashManager.DeepItem])] = []
-    @State private var collapsed: Set<String> = []
+    @State private var groups: [PluginGroup] = []
     @State private var isCreateCategoryPresented = false
     @State private var newCategoryName = ""
     @State private var reloadWork: DispatchWorkItem?
@@ -2193,63 +2557,108 @@ struct StashView: View {
     private let stash = StashManager.shared
 
     var body: some View {
-        // 去掉了 NavigationView：编辑入口从导航栏右上角挪进内容区
-        ScrollView {
-                VStack(spacing: 0) {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) { isEditing.toggle() }
-                        } label: {
-                            Text(isEditing ? "完成" : "编辑")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(groups.isEmpty ? Color.secondary.opacity(0.35) : .blue)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .liquidGlass(cornerRadius: 12)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .disabled(groups.isEmpty)
+        List {
+            Section(
+                footer: FootnoteText("暂存箱是「插件导入」文件夹的实时镜像：文件夹里有什么，这里就显示什么；在这里删除，文件夹里的对应文件会一并删除。")
+            ) {
+                HStack(spacing: 12) {
+                    LeadTile(symbol: "folder.fill", color: NativeTheme.indigo)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("插件导入")
+                            .font(.system(size: 17))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Text(ImportEngine.importFolderURL.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 6)
+                    Spacer(minLength: 8)
+                    Button("同步") {
+                        Haptics.light()
+                        ImportEngine.shared.syncImportFolder(force: true)
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle())
+                }
+                .padding(.vertical, 2)
 
-                    Text("暂存箱是「插件导入」文件夹的实时镜像：文件夹里有什么，这里就显示什么；在这里删除，文件夹里的对应文件会一并删除。点分组标题可展开／收起。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 2)
+                Button {
+                    Haptics.light()
+                    newCategoryName = ""
+                    isCreateCategoryPresented = true
+                } label: {
+                    HStack(spacing: 12) {
+                        LeadTile(symbol: "folder.badge.plus", color: NativeTheme.teal)
+                        Text("新建分类文件夹")
+                            .font(.system(size: 17))
+                            .foregroundColor(NativeTheme.tint)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(NativeTheme.tertiaryLabel)
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
 
-                    if groups.isEmpty {
-                        VStack(spacing: 6) {
+            if groups.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        LeadTile(symbol: "shippingbox.fill", color: NativeTheme.gray)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("暂无插件")
-                                .font(.body)
+                                .font(.system(size: 17))
                                 .foregroundColor(.secondary)
                             Text("把 dylib / framework / zip / deb 放进「插件导入」文件夹即可自动同步到这里。")
-                                .font(.caption)
+                                .font(.system(size: 13))
                                 .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 40)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 80)
-                    } else {
-                        ForEach(groups, id: \.category) { group in
-                            groupBlock(group)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                ForEach(groups) { group in
+                    Section(
+                        header: HStack(alignment: .firstTextBaseline) {
+                            Text(group.category)
+                            Spacer()
+                            Text("\(group.items.count) 个")
+                                .font(.system(size: 13))
+                        }
+                    ) {
+                        if group.items.isEmpty {
+                            Text("这个分类还是空的")
+                                .font(.system(size: 15))
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(group.items, id: \.relPath) { item in
+                                stashRow(item)
+                            }
                         }
                     }
-
-                    actionBlock
                 }
-                .padding(.bottom, 130)
+            }
         }
-        .background(LiquidGlassBackground())
+        .listStyle(InsetGroupedListStyle())
+        .navigationTitle("暂存箱")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(isEditing ? "完成" : "编辑") {
+                    guard !groups.isEmpty else { return }
+                    Haptics.selection()
+                    withAnimation(.easeInOut(duration: 0.18)) { isEditing.toggle() }
+                }
+                .font(.system(size: 17))
+                .disabled(groups.isEmpty)
+            }
+        }
         .onAppear {
-            loadCollapsed()
             reload()
+            Haptics.prepare()
             ImportEngine.shared.syncImportFolder()
         }
         .onChange(of: engine.logRevision) { _ in
@@ -2259,69 +2668,90 @@ struct StashView: View {
             Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("好")))
         }
         .sheet(isPresented: $isCreateCategoryPresented) {
-            NavigationView {
-                ZStack {
-                    VStack(spacing: 14) {
-                        Text("分类文件夹会创建在「插件导入」目录下，暂存箱同步出现。之后把对应 dylib 拖进该文件夹即可自动归类。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 20)
-
-                        // 输入框与主界面搜索框同款玻璃：
-                        // 系统 Form 那层灰底会从磨砂背景里切出一整块，很突兀。
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 15))
-                                .foregroundColor(.secondary)
-                            TextField("分类名称（如：王者荣耀）", text: $newCategoryName)
-                                .font(.system(size: 16))
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                            if !newCategoryName.isEmpty {
-                                Button {
-                                    newCategoryName = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .liquidGlass(cornerRadius: 14)
-                        .padding(.horizontal, 16)
-
-                        // 与「立即同步」「新建分类文件夹」同一套行样式
-                        Button {
-                            createCategory()
-                        } label: {
-                            actionRow("folder.badge.plus", "创建分类文件夹")
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 16)
-                        .opacity(canCreateCategory ? 1 : 0.45)
-                        .disabled(!canCreateCategory)
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.top, 14)
+            NativeCreateCategorySheet(
+                name: $newCategoryName,
+                canCreate: canCreateCategory,
+                onCreate: { createCategory() },
+                onCancel: {
+                    newCategoryName = ""
+                    isCreateCategoryPresented = false
                 }
-                .background(LiquidGlassBackground())
-                .navigationTitle("新建分类")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            newCategoryName = ""
-                            isCreateCategoryPresented = false
-                        }
-                    }
+            )
+        }
+    }
+
+    // MARK: - 行
+
+    @ViewBuilder
+    private func stashRow(_ item: StashManager.DeepItem) -> some View {
+        let url = item.url
+        let ext = url.pathExtension.lowercased()
+        let isDirectory = item.isDirectory
+
+        HStack(spacing: 12) {
+            LeadTile(symbol: Self.symbol(for: ext), color: Self.tileColor(for: ext))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(url.lastPathComponent)
+                    .font(.system(size: 16))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(isDirectory ? ext.uppercased() : pluginSubtitle(for: url))
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if isEditing {
+                Button {
+                    Haptics.light()
+                    delete(item)
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(NativeTheme.red)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+        .contextMenu {
+            // Button(role:) 是 iOS 15 才有的初始化器，项目最低 14，所以做分支
+            if #available(iOS 15.0, *) {
+                Button(role: .destructive) {
+                    Haptics.light()
+                    delete(item)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } else {
+                Button {
+                    Haptics.light()
+                    delete(item)
+                } label: {
+                    Label("删除", systemImage: "trash")
                 }
             }
-            .navigationViewStyle(.stack)
+            Button {
+                Haptics.selection()
+                withAnimation(.easeInOut(duration: 0.18)) { isEditing = true }
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+        }
+    }
+
+    private static func symbol(for ext: String) -> String {
+        switch ext {
+        case "zip", "deb": return "archivebox.fill"
+        case "framework", "bundle": return "shippingbox.fill"
+        default: return "doc.fill"
+        }
+    }
+
+    private static func tileColor(for ext: String) -> Color {
+        switch ext {
+        case "zip", "deb": return NativeTheme.orange
+        case "framework", "bundle": return NativeTheme.indigo
+        default: return NativeTheme.gray
         }
     }
 
@@ -2348,184 +2778,7 @@ struct StashView: View {
         isCreateCategoryPresented = false
     }
 
-    // MARK: - 分组
-
-    /// 一个分类：折叠头 + 该分类下的插件行。
-    private func groupBlock(_ group: (category: String, items: [StashManager.DeepItem])) -> some View {
-        VStack(spacing: 0) {
-            Button {
-                toggleCollapsed(group.category)
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: collapsed.contains(group.category) ? "chevron.right" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 12)
-                    // 与注入页的分组标题保持一致：折叠箭头 + 蓝色文件夹 + 分类名 + 数量
-                    Image(systemName: "folder.fill")
-                        .font(.caption)
-                        .foregroundColor(.blue)
-                    Text(group.category)
-                        .font(.footnote)
-                        .fontWeight(.medium)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    Text("\(group.items.count)")
-                        .font(.footnote)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.primary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if !collapsed.contains(group.category) {
-                if group.items.isEmpty {
-                    Text("这个分类还是空的")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 4)
-                } else {
-                    VStack(spacing: 9) {
-                        ForEach(group.items, id: \.relPath) { item in
-                            stashRow(item)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-            }
-        }
-    }
-
-    // MARK: - 行
-
-    @ViewBuilder
-    private func stashRow(_ item: StashManager.DeepItem) -> some View {
-        let size = Self.sizeText(of: item.url)
-
-        HStack(spacing: 12) {
-            Image(systemName: "shippingbox.fill")
-                .font(.system(size: 15))
-                .foregroundColor(.white)
-                .frame(width: 38, height: 38)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Self.iconGradient(for: item.url))
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.url.lastPathComponent)
-                    .font(.system(size: 16.5))
-                    .fontWeight(.medium)
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                Text(item.relPath)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            if !size.isEmpty {
-                Text(size)
-                    .font(Font.system(size: 14).monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            if isEditing {
-                Button {
-                    delete(item)
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundColor(.red)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.secondary.opacity(0.5))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 56)
-        .liquidGlass()
-        .contextMenu {
-            // Button(role:) 是 iOS 15 才有的初始化器，项目最低 14，所以做分支
-            if #available(iOS 15.0, *) {
-                Button(role: .destructive) {
-                    delete(item)
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
-            } else {
-                Button {
-                    delete(item)
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
-            }
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { isEditing = true }
-            } label: {
-                Label("编辑", systemImage: "pencil")
-            }
-        }
-    }
-
-    // MARK: - 操作区
-
-    private func actionRow(_ icon: String, _ title: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 15))
-                .foregroundColor(.blue)
-                .frame(width: 38, height: 38)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.blue.opacity(0.14))
-                )
-            Text(title)
-                .font(.system(size: 16.5))
-                .foregroundColor(.primary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 56)
-        .liquidGlass()
-    }
-
-    private var actionBlock: some View {
-        VStack(spacing: 9) {
-            Button {
-                ImportEngine.shared.syncImportFolder(force: true)
-            } label: {
-                actionRow("arrow.triangle.2.circlepath", "立即同步")
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                isCreateCategoryPresented = true
-            } label: {
-                actionRow("folder.badge.plus", "新建分类文件夹")
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 22)
-    }
-
-    // MARK: - 日志（已不在界面展示）
+    // MARK: - 删除
 
     private func delete(_ item: StashManager.DeepItem) {
         stash.removePlugin(item.url)
@@ -2533,57 +2786,6 @@ struct StashView: View {
     }
 
     // MARK: - Reload
-
-    /// 图标底色：按文件名做稳定散列取色。
-    ///
-    /// 不能用 `hashValue` —— Swift 的哈希每个进程带随机种子，重启后同一个插件会换颜色。
-    private static func iconGradient(for url: URL) -> LinearGradient {
-        let name = url.lastPathComponent
-        var hash: UInt64 = 5381
-        for byte in name.utf8 {
-            hash = hash &* 33 &+ UInt64(byte)
-        }
-        let palette: [(Color, Color)] = [
-            (Color(red: 0.72, green: 0.55, blue: 1.00), Color(red: 0.42, green: 0.20, blue: 0.79)),
-            (Color(red: 0.37, green: 0.85, blue: 0.91), Color(red: 0.11, green: 0.56, blue: 0.65)),
-            (Color(red: 0.50, green: 0.88, blue: 0.48), Color(red: 0.17, green: 0.62, blue: 0.17)),
-            (Color(red: 1.00, green: 0.78, blue: 0.36), Color(red: 0.85, green: 0.54, blue: 0.05)),
-            (Color(red: 1.00, green: 0.48, blue: 0.48), Color(red: 0.77, green: 0.17, blue: 0.17))
-        ]
-        let pair = palette[Int(hash % UInt64(palette.count))]
-        return LinearGradient(
-            colors: [pair.0, pair.1],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    /// 行尾显示插件体积（目录/取不到时留空，避免为了显示大小去递归枚举 framework）。
-    private static func sizeText(of url: URL) -> String {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue
-        else { return "" }
-        let bytes = StashManager.fileSize(of: url)
-        guard bytes >= 0 else { return "" }
-        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-    }
-
-    private static let collapsedKey = "shiliu.stashCollapsed"
-
-    private func loadCollapsed() {
-        let arr = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
-        collapsed = Set(arr)
-    }
-
-    private func toggleCollapsed(_ category: String) {
-        if collapsed.contains(category) {
-            collapsed.remove(category)
-        } else {
-            collapsed.insert(category)
-        }
-        UserDefaults.standard.set(Array(collapsed), forKey: Self.collapsedKey)
-    }
 
     /// 日志每来一行就整盘递归重扫一次是纯浪费：一次同步会连打十几行，
     /// 而 listDeep 是递归枚举。合并成 0.4 秒一次的尾部触发。
@@ -2632,6 +2834,6 @@ struct StashView: View {
                 }
                 return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
             }
-            .map { (category: $0.key, items: $0.value) }
+            .map { PluginGroup(category: $0.key, items: $0.value) }
     }
 }

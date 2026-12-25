@@ -318,3 +318,8 @@
 "TempInjectCLIStartFailed" = "Failed to start the watchdog. Injected plug-ins will be restored the next time this tool is opened.";
 "Missing bundled component: %@" = "Missing component: %@. Please reinstall the complete tipa.";
 "Missing bundled resource: %@" = "Missing resource: %@. Please reinstall the complete tipa.";
+"Injection Method" = "Injection Method";
+"Dynamic Injection" = "Dynamic Injection";
+"Static Injection" = "Static Injection";
+"Dynamic: injects into the running app with opainject (task_for_pid + remote dlopen). Takes effect for the current run only; the app binary is left untouched." = "Dynamic: injects into the running app with opainject (task_for_pid + remote dlopen). Takes effect for the current run only; the app binary is left untouched.";
+"Static: patches the app on disk with insert_dylib and re-signs it. The plug-in stays loaded after relaunch until ejected." = "Static: patches the app on disk with insert_dylib and re-signs it. The plug-in stays loaded after relaunch until ejected.";

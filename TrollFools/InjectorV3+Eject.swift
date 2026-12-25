@@ -65,28 +65,33 @@ extension InjectorV3 {
             return
         }
 
-        let targetURLs = try collectModifiedMachOs()
-        guard !targetURLs.isEmpty else {
-            DDLogError("Unable to find any modified Mach-Os", ddlog: logger)
-            throw Error.generic(NSLocalizedString("No eligible framework found.", comment: ""))
-        }
+        // 旧版静态注入：只有存在 `.troll-fools.bak` 备份的 Mach-O 才被我们改过 load command，
+        // 才需要摘 LC / 重签。动态注入（opainject）从不改写 Mach-O，所以这里可能为空。
+        let legacyTargetURLs = try collectModifiedMachOs()
+        if !legacyTargetURLs.isEmpty {
+            DDLogInfo("Legacy modified Mach-Os \(legacyTargetURLs.map { $0.path })", ddlog: logger)
 
-        DDLogInfo("Modified Mach-Os \(targetURLs.map { $0.path })", ddlog: logger)
-
-        for assetURL in assetURLs {
-            try targetURLs.forEach {
-                try removeLoadCommandOfAsset(assetURL, from: $0)
+            for assetURL in assetURLs {
+                try legacyTargetURLs.forEach {
+                    try removeLoadCommandOfAsset(assetURL, from: $0)
+                }
             }
-            try? cmdRemove(assetURL, recursively: checkIsDirectory(assetURL))
+
+            try legacyTargetURLs.forEach {
+                try cmdCoreTrustBypass($0, teamID: teamID)
+                try cmdChangeOwnerToInstalld($0)
+            }
         }
 
-        try targetURLs.forEach {
-            try cmdCoreTrustBypass($0, teamID: teamID)
-            try cmdChangeOwnerToInstalld($0)
+        // 动态注入没有 load command 可摘，还原 = 删掉复制进 Frameworks/ 的插件文件。
+        for assetURL in assetURLs {
+            let isDirectory = checkIsDirectory(assetURL) || assetURL.pathExtension.lowercased() == "framework"
+            try? cmdRemove(assetURL, recursively: isDirectory)
         }
 
         if !hasInjectedAsset {
-            try targetURLs.forEach { try restoreAlternate($0) }
+            // 旧版静态注入的备份（如果存在）整体回滚
+            try legacyTargetURLs.forEach { try restoreAlternate($0) }
 
             let substrateFwkURL = bundleURL.appendingPathComponent("Frameworks/\(Self.substrateFwkName)", isDirectory: true)
             try? cmdRemove(substrateFwkURL, recursively: true)

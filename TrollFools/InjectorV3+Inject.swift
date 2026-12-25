@@ -25,6 +25,52 @@ extension InjectorV3 {
         }
     }
 
+    // MARK: - Injection Mode
+
+    /// 注入方式（全局设置，存 `UserDefaults` 的 `InjectionMode` 键，可在设置页 / 注入页切换）。
+    enum InjectionMode: String, CaseIterable {
+        /// 雪柳（TrollGames）式**动态注入**：用随包的 `opainject` 对运行中的目标进程做
+        /// `task_for_pid` + 远程 `dlopen`；不改目标主程序 Mach-O（不加 LC_LOAD_DYLIB，不生成 .bak）。
+        case dynamic
+        /// 原版 TrollFools **静态注入**：`insert_dylib` 写 `LC_LOAD_DYLIB` + `ldid` + `ct_bypass`，
+        /// 落盘生效，重启后仍有效，直到被推出。
+        case `static`
+
+        var localizedDescription: String {
+            switch self {
+            case .dynamic: NSLocalizedString("Dynamic Injection", comment: "")
+            case .static: NSLocalizedString("Static Injection", comment: "")
+            }
+        }
+
+        var detailDescription: String {
+            switch self {
+            case .dynamic:
+                NSLocalizedString("Dynamic: injects into the running app with opainject (task_for_pid + remote dlopen). Takes effect for the current run only; the app binary is left untouched.", comment: "")
+            case .static:
+                NSLocalizedString("Static: patches the app on disk with insert_dylib and re-signs it. The plug-in stays loaded after relaunch until ejected.", comment: "")
+            }
+        }
+    }
+
+    /// `UserDefaults` 中保存注入方式的键。
+    static let injectionModeDefaultsKey = "InjectionMode"
+
+    /// 当前注入方式（未设置时默认动态注入）。
+    static var selectedInjectionMode: InjectionMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: injectionModeDefaultsKey),
+                  let mode = InjectionMode(rawValue: raw)
+            else {
+                return .dynamic
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: injectionModeDefaultsKey)
+        }
+    }
+
     // MARK: - Instance Methods
 
     func inject(_ assetURLs: [URL], shouldPersist: Bool) throws {
@@ -32,17 +78,159 @@ extension InjectorV3 {
         let preparedAssetURLs = try preprocessAssets(assetURLs)
 
         precondition(!preparedAssetURLs.isEmpty, "No asset to inject.")
-        terminateApp()
 
-        try injectBundles(preparedAssetURLs
-            .filter { $0.pathExtension.lowercased() == "bundle" })
+        let bundleAssets = preparedAssetURLs
+            .filter { $0.pathExtension.lowercased() == "bundle" }
+        let linkedAssets = preparedAssetURLs
+            .filter { $0.pathExtension.lowercased() == "dylib" || $0.pathExtension.lowercased() == "framework" }
 
-        try injectDylibsAndFrameworks(preparedAssetURLs
-            .filter { $0.pathExtension.lowercased() == "dylib" || $0.pathExtension.lowercased() == "framework" })
+        if Self.selectedInjectionMode == .dynamic {
+            // 动态注入不需要（也不能）先杀进程：目标在跑就直接注入，没跑就拉起后再注入。
+            try injectBundles(bundleAssets)
+            try injectLinksDynamically(linkedAssets)
+        } else {
+            terminateApp()
+
+            try injectBundles(bundleAssets)
+            try injectDylibsAndFrameworks(linkedAssets)
+        }
 
         if shouldPersist {
             try persist(preparedAssetURLs)
         }
+    }
+
+    // MARK: - Dynamic Injection (opainject)
+
+    /// 与雪柳 `DynamicInjector.prepareDylib` 相同的判据：目标主程序是否已链接 CydiaSubstrate。
+    fileprivate func targetLinksCydiaSubstrate() -> Bool {
+        guard let dylibs = try? loadedDylibsOfMachO(executableURL) else {
+            return false
+        }
+        return dylibs.contains { dylib in
+            dylib.lowercased().hasSuffix("/cydiasubstrate")
+        }
+    }
+
+    /// 雪柳式动态注入：准备插件与 substrate → 复制进目标 `Frameworks/` → 确保目标在运行 →
+    /// `opainject <pid> <dylib>`（root persona，等价于雪柳的 `DynamicInjector.inject`）。
+    fileprivate func injectLinksDynamically(_ assetURLs: [URL]) throws {
+        guard !assetURLs.isEmpty else {
+            return
+        }
+
+        // 1. 预处理插件：substrate 依赖改写到 @executable_path/Frameworks/...，再 ldid 伪签 + ct_bypass
+        try assetURLs.forEach {
+            try standardizeLoadCommandDylibToSubstrate($0)
+            try applyCoreTrustBypass($0)
+        }
+
+        // 2. 准备 CydiaSubstrate.framework（目标已链接时跳过，对应雪柳的分支判断）
+        var resourceURLs: [URL] = []
+        if targetLinksCydiaSubstrate() {
+            DDLogInfo("Target already links CydiaSubstrate, skip installing substrate", ddlog: logger)
+        } else {
+            let substrateFwkURL = try prepareSubstrate()
+            resourceURLs.append(substrateFwkURL)
+        }
+        resourceURLs += assetURLs
+
+        // 3. 复制到目标 App 的 Frameworks/ 并 chown 33:33（dlopen 时按 @executable_path/Frameworks 解析）
+        try copyfiles(resourceURLs)
+
+        // 4. 运行时注入
+        let dylibURLs = try injectableDylibURLs(of: assetURLs)
+        guard !dylibURLs.isEmpty else {
+            DDLogInfo("No dylib to inject at runtime", ddlog: logger)
+            return
+        }
+
+        let pids = try ensureTargetAppIsRunning()
+        guard let pid = pids.first else {
+            throw Error.generic(NSLocalizedString("Unable to locate the target process.", comment: ""))
+        }
+
+        for dylibURL in dylibURLs {
+            try runOpainject(pid: pid, dylibURL: dylibURL)
+        }
+    }
+
+    /// 插件在目标 App 内的绝对路径（`Frameworks/<name>.dylib` 或 `Frameworks/<name>.framework/<name>`）。
+    fileprivate func injectableDylibURLs(of assetURLs: [URL]) throws -> [URL] {
+        var result: [URL] = []
+        for assetURL in assetURLs {
+            let targetURL = frameworksDirectoryURL.appendingPathComponent(assetURL.lastPathComponent)
+            if checkIsBundle(assetURL) {
+                // .framework 真正可 dlopen 的是 framework 目录里的同名二进制
+                let machOURL = try locateExecutableInBundle(targetURL)
+                result.append(machOURL)
+            } else {
+                result.append(targetURL)
+            }
+        }
+        return result
+    }
+
+    /// 目标未运行则拉起并等进程出现（对应雪柳的 `launchApp` + `waitForAppLaunch`）。
+    fileprivate func ensureTargetAppIsRunning() throws -> [pid_t] {
+        var pids = ProcessUtil.pidsOfApp(at: bundleURL)
+        if !pids.isEmpty {
+            DDLogInfo("Target app is already running: \(pids)", ddlog: logger)
+            return pids
+        }
+
+        DDLogInfo("Target app is not running, launching \(appID ?? "")", ddlog: logger)
+        let opened = LSApplicationWorkspace.default().openApplication(withBundleID: appID)
+        guard opened else {
+            throw Error.generic(NSLocalizedString("Unable to launch the target application.", comment: ""))
+        }
+
+        let timeout: TimeInterval = 30
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            pids = ProcessUtil.pidsOfApp(at: bundleURL)
+            if !pids.isEmpty {
+                // 进程刚起来时 dyld 的 all_image_info 可能还没就绪，稍等片刻再注入
+                Thread.sleep(forTimeInterval: 1.0)
+                return ProcessUtil.pidsOfApp(at: bundleURL)
+            }
+        }
+
+        throw Error.generic(NSLocalizedString("The target application did not launch in time.", comment: ""))
+    }
+
+    /// root persona 运行 `opainject <pid> <dylib>`。
+    ///
+    /// `Execute.rootSpawnWithOutputs` 与雪柳的 `SpawnExecutor.rootSpawn` 是同一套：
+    /// `posix_spawnattr_set_persona_np(..., 99, OVERRIDE)` + uid/gid 0 + `DISABLE_TWEAKS=1`；
+    /// `opainject` 自身签名里已带 `task_for_pid-allow` / `com.apple.system-task-ports` /
+    /// `com.apple.private.thread-set-state` 等 entitlements。
+    fileprivate func runOpainject(pid: pid_t, dylibURL: URL) throws {
+        let opainjectURL = try Self.opainjectBinaryURL()
+        let receipt = try Execute.rootSpawnWithOutputs(
+            binary: opainjectURL.path,
+            arguments: [String(pid), dylibURL.path],
+            ddlog: logger
+        )
+
+        let output = [receipt.stdout, receipt.stderr]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        if !output.isEmpty {
+            DDLogVerbose("opainject output: \(output)", ddlog: logger)
+        }
+
+        guard case let .exit(code) = receipt.terminationReason, code == EXIT_SUCCESS else {
+            try throwCommandFailure("opainject", reason: receipt.terminationReason)
+        }
+
+        // 与雪柳宿主 App 相同的失败判据：输出里出现 "dlopen failed" 即失败
+        if output.range(of: "dlopen failed", options: [.caseInsensitive]) != nil {
+            throw Error.generic(String(format: NSLocalizedString("opainject failed: %@", comment: ""), output))
+        }
+
+        DDLogInfo("Injected \(dylibURL.lastPathComponent) into pid \(pid)", ddlog: logger)
     }
 
     // MARK: - Private Methods

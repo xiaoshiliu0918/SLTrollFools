@@ -1,5 +1,11 @@
 # TrollFools 魔改版 —— 临时注入（TempInject）tipa
 
+> **更新（雪柳式动态注入改造）**：`InjectorV3.inject()` 默认已改为 `opainject` 运行期动态注入
+> （不修改目标 App 的 Mach-O、不写 `LC_LOAD_DYLIB`、不生成 `.bak`）。完整说明见
+> [DYNAMIC-INJECT.md](DYNAMIC-INJECT.md)。下文「原理 / 改动清单」中涉及 `insert_dylib` /
+> `optool` 摘 load command 的描述是静态注入时代的实现，现在仅作为旧数据兼容路径保留。
+> 临时注入 + 看门狗流程本身不变：看门狗在目标退出后照常调用 `eject` 清理（动态注入下 = 删文件）。
+
 ## 效果
 
 - 打开本 tipa → 选目标 App → 点 **临时注入并启动**（或选好插件后一键注入）

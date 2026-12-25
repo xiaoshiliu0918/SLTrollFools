@@ -336,9 +336,21 @@ extension InjectorV3 {
         }
     }
 
+    // MARK: - opainject
+
+    /// 雪柳（TrollGames）动态注入使用的注入器：`opainject <pid> <path/to/dylib>`。
+    static func opainjectBinaryURL() throws -> URL {
+        let url = try findExecutable("opainject")
+        // 资源拷贝偶尔会丢可执行位（例如仓库里以 100644 提交），这里兜底 chmod 0755
+        if !FileManager.default.isExecutableFile(atPath: url.path) {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        return url
+    }
+
     // MARK: - Error Handling
 
-    fileprivate func throwCommandFailure(_ command: String, reason: AuxiliaryExecute.TerminationReason) throws -> Never {
+    func throwCommandFailure(_ command: String, reason: AuxiliaryExecute.TerminationReason) throws -> Never {
         switch reason {
         case let .exit(code):
             throw Error.generic(String(format: NSLocalizedString("%@ exited with code %d", comment: ""), command, code))
